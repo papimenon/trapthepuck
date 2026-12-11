@@ -1,0 +1,26 @@
+import type { ClientMsg, ServerMsg } from '../shared/protocol';
+
+export class Net {
+  ws: WebSocket | null = null;
+  onmsg: (m: ServerMsg) => void = () => {};
+  onclose: () => void = () => {};
+  private queue: string[] = [];
+  open(): void {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    this.ws = ws;
+    ws.onopen = () => { for (const q of this.queue) ws.send(q); this.queue = []; };
+    ws.onmessage = (e) => { try { this.onmsg(JSON.parse(String(e.data)) as ServerMsg); } catch { /* ignore malformed */ } };
+    ws.onclose = () => this.onclose();
+  }
+  send(m: ClientMsg): void {
+    const d = JSON.stringify(m);
+    if (this.ws && this.ws.readyState === 1) this.ws.send(d); else this.queue.push(d);
+  }
+}
+
+export async function api<T>(path: string, body?: unknown): Promise<T> {
+  const r = await fetch(path, body === undefined ? undefined : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`${r.status}`);
+  return (await r.json()) as T;
+}

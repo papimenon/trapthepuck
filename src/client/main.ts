@@ -1,0 +1,303 @@
+import type { Snapshot, Level } from '../sim';
+import { CORNERS } from '../sim';
+import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
+import { stateJson, stateText } from '../shared/text';
+import { Net, api } from './net';
+import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
+import * as snd from './audio';
+
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+const q = new URLSearchParams(location.search);
+const viewText = q.get('view') === 'text';
+const wantKind: 'human' | 'agent' = q.get('kind') === 'agent' ? 'agent' : 'human';
+const auto = !!navigator.webdriver;
+const INTERP_MS = 100;
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text; // user text only ever goes through textContent
+  return e;
+}
+
+// ---------- state ----------
+const net = new Net();
+let seat = -1, spectator = false, code = '';
+let phase: Phase = 'lobby';
+let level: Level = 'standard';
+let round = 1, rounds = ROUNDS;
+let info: LobbyInfo | null = null;
+let typing = [false, false, false];
+let budgetLeft: number | null = null;
+let countdown = 0;
+let lastSnap: Snapshot | null = null;
+const buf: { s: Snapshot; at: number }[] = [];
+const fx = newFx();
+let lastMatch: { id: string; won: boolean; round: number; timeMs: number } | null = null;
+let myHeld = false;
+let lastTick = 0;
+
+document.body.dataset.view = viewText ? 'text' : '';
+if (auto) $('badge').textContent = 'auto';
+else if (wantKind === 'agent') $('badge').textContent = 'agent';
+
+// ---------- lobby ----------
+const nameEl = $<HTMLInputElement>('name');
+nameEl.value = localStorage.getItem('ttp-name') || '';
+const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; };
+const myName = (): string => { const n = nameEl.value.trim(); localStorage.setItem('ttp-name', n); return n; };
+const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
+
+function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantKind): void {
+  code = c.toUpperCase();
+  net.open();
+  let token: string | undefined;
+  try { token = sessionStorage.getItem('ttp-token-' + code) || undefined; } catch { /* storage blocked */ }
+  net.send({ t: 'join', code, name: myName() || undefined, kind, auto: auto || undefined, token });
+  showGame();
+}
+$('host').onclick = async () => {
+  try {
+    const r = await api<{ code: string }>('/api/create', { level: lvl(), chatBudget: $<HTMLInputElement>('budget').checked });
+    connectAndJoin(r.code);
+  } catch { lobbyErr('could not host'); }
+};
+$('quick').onclick = () => { net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
+$('join').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c); };
+$('spectate').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, 'spectator'); };
+$<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('join').click(); });
+
+function showGame(): void {
+  $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
+  net.onclose = () => { overlay((o) => { o.append(el('div', 'glyph', '⚡')); const b = el('button', '', '↻'); b.onclick = () => location.reload(); o.append(b); }); };
+}
+
+// ---------- overlay ----------
+const ov = $('overlay');
+function overlay(fill: ((o: HTMLElement) => void) | null): void {
+  ov.replaceChildren();
+  if (!fill) { ov.classList.add('hidden'); return; }
+  ov.classList.remove('hidden'); fill(ov);
+}
+function renderWaiting(): void {
+  if (phase !== 'lobby' || !info) return;
+  const i = info;
+  overlay((o) => {
+    o.append(el('div', 'code', i.code));
+    const link = `${location.origin}/?code=${i.code}`;
+    const a = el('button', '', link); a.onclick = () => { void navigator.clipboard?.writeText(link).catch(() => {}); };
+    o.append(a);
+    const seats = el('div', 'seats');
+    i.seats.forEach((s, k) => { const x = el('span', 'seat' + (s.filled ? ' on' : ''), SEAT_GLYPHS[k]); x.style.color = SEAT_COLORS[k]; seats.append(x); });
+    o.append(seats);
+    if (!spectator && i.seats.some((s) => !s.filled) && i.host === seat) { const b = el('button', '', 'AI'); b.onclick = () => net.send({ t: 'fillai' }); o.append(b); }
+    const sp = el('a', 'small', 'spectate'); (sp as HTMLAnchorElement).href = `/?code=${i.code}&spectate=1`; o.append(sp);
+  });
+}
+function renderEnd(): void {
+  const m = lastMatch; if (!m) return;
+  overlay((o) => {
+    o.append(el('div', 'glyph', m.won ? '✓' : '✗'));
+    o.append(el('div', '', m.won ? `${m.round}/${rounds} · ${(m.timeMs / 1000).toFixed(1)}s` : `${rounds}/${rounds}`));
+    const row = el('div');
+    const link = (t: string, href: string, dl?: boolean): void => { const a = el('a', '', t); a.href = href; if (dl) a.setAttribute('download', ''); else a.target = '_blank'; row.append(a); };
+    link('replay', `/replay/?id=${encodeURIComponent(m.id)}`);
+    link('json', `/api/match/${m.id}/export?format=json`, true);
+    link('md', `/api/match/${m.id}/export?format=md`, true);
+    link('csv', `/api/match/${m.id}/export?format=csv`, true);
+    const share = el('button', '', '⇪');
+    share.onclick = () => { const t = `Trap the Puck · ${m.won ? 'caught in round ' + m.round + ' (' + (m.timeMs / 1000).toFixed(1) + 's)' : 'not this time'} · ${location.origin}/replay/?id=${m.id}`; void navigator.clipboard?.writeText(t).catch(() => {}); share.textContent = '✓'; };
+    row.append(share);
+    o.append(row);
+    if (!spectator) {
+      const again = el('button', 'primary', '↻');
+      again.onclick = async () => {
+        try { const r = await api<{ code: string }>('/api/rematch', { code }); location.href = `/?code=${r.code}${wantKind === 'agent' ? '&kind=agent' : ''}`; }
+        catch { location.href = '/'; }
+      };
+      o.append(again);
+    }
+  });
+}
+
+// ---------- messages ----------
+net.onmsg = (m: ServerMsg): void => {
+  switch (m.t) {
+    case 'joined':
+      seat = m.spectator ? -1 : m.seat; spectator = m.spectator; code = m.code;
+      try { sessionStorage.setItem('ttp-token-' + m.code, m.token); } catch { /* ignore */ }
+      document.body.dataset.seat = String(seat); document.body.dataset.spectator = spectator ? '1' : '0';
+      break;
+    case 'lobby':
+      info = m.info; phase = m.info.phase; level = m.info.level; rounds = m.info.rounds; round = Math.max(1, m.info.round);
+      if (phase === 'lobby') renderWaiting();
+      else if (phase === 'between' || phase === 'playing') { if (phase === 'playing') overlay(null); }
+      break;
+    case 'countdown':
+      phase = 'countdown'; countdown = m.n; buf.length = 0;
+      overlay((o) => o.append(el('div', 'big', String(m.n)))); snd.sCount(m.n <= 0);
+      if (m.n <= 0) overlay(null);
+      break;
+    case 'round':
+      round = m.round; rounds = m.rounds; level = m.level; phase = 'playing'; buf.length = 0; lastSnap = null;
+      fx.winAt = 0; fx.ghost = fx.ripple = null; overlay(null); break;
+    case 'snap': onSnap(m.s, m.typing); break;
+    case 'chat': addChat(m.m); if (m.left !== undefined) { budgetLeft = m.left; updateBudget(); } break;
+    case 'roundend':
+      if (m.result === 'won') { fx.winAt = performance.now(); snd.sSnap(); }
+      phase = 'between';
+      overlay((o) => o.append(el('div', 'glyph', m.result === 'won' ? '✓' : '⌛')));
+      break;
+    case 'matchend':
+      phase = 'over'; lastMatch = { id: m.id, won: m.result.won, round: m.result.round, timeMs: m.result.timeMs };
+      setTimeout(renderEnd, 900); snd.stopLoops(); break;
+    case 'err': if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
+    case 'pong': break;
+  }
+};
+
+function onSnap(s: Snapshot, ty: boolean[]): void {
+  const now = performance.now();
+  const prev = lastSnap;
+  typing = ty && ty.length === 3 ? ty : [false, false, false];
+  if (phase !== 'playing' && s.status === 'playing') { phase = 'playing'; overlay(null); }
+  if (prev) {
+    if (Math.hypot(prev.puck.x - s.puck.x, prev.puck.y - s.puck.y) > 1) {
+      fx.ghost = { x: prev.puck.x, y: prev.puck.y, t: now }; fx.ripple = { x: s.puck.x, y: s.puck.y, t: now + 350 }; snd.sJump();
+    }
+    for (let i = 0; i < 3; i++) {
+      if (s.ageA[i] >= 0 && (prev.ageA[i] < 0 || s.ageA[i] < prev.ageA[i])) { fx.flashA[i] = now - s.ageA[i]; if (i !== seat) snd.sClick(); }
+      if (s.links[i].strain && !prev.links[i].strain && i === seat) snd.sCreak();
+    }
+  }
+  const w = s.links[seat]?.working;
+  snd.sWhir(!!w && s.links[seat].mode === 'bar');
+  snd.sHold(s.capture);
+  if (s.links.some((l) => l.working && l.mode === 'rope') && now - lastTick > 90) { lastTick = now; snd.sTick(); }
+  lastSnap = s;
+  buf.push({ s, at: now });
+  if (buf.length > 40) buf.shift();
+}
+
+// ---------- chat ----------
+const chatLog = $('chat-log');
+function addChat(m: ChatMsg): void {
+  const row = el('div', m.system || m.seat < 0 ? 'm sys' : 'm');
+  if (!m.system && m.seat >= 0) {
+    const who = el('span', 'who', `${SEAT_GLYPHS[m.seat] ?? '?'} ${m.name}`);
+    who.style.color = SEAT_COLORS[m.seat] ?? '#fff';
+    const tag = kindTag(m.kind); if (tag) row.append(tag);
+    row.append(who);
+  }
+  row.append(document.createTextNode(m.text)); // text node: never HTML
+  chatLog.append(row);
+  while (chatLog.childElementCount > 300) chatLog.firstElementChild?.remove();
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+function kindTag(k: ParticipantKind): HTMLElement | null {
+  const t = k === 'agent' ? 'agent' : k === 'auto' ? 'auto' : k === 'ai' ? 'AI' : '';
+  return t ? el('span', 'tag', t) : null;
+}
+function updateBudget(): void { $('budget-left').textContent = budgetLeft === null ? '' : String(budgetLeft); }
+const chatInput = $<HTMLInputElement>('chat-input');
+let typingOn = false, typingTimer = 0;
+const setTyping = (on: boolean): void => { if (on !== typingOn) { typingOn = on; net.send({ t: 'typing', on }); } };
+chatInput.addEventListener('input', () => { setTyping(chatInput.value.length > 0); clearTimeout(typingTimer); typingTimer = window.setTimeout(() => setTyping(false), 2000); });
+chatInput.addEventListener('blur', () => setTyping(false));
+chatInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    const t = chatInput.value.trim();
+    if (t) net.send({ t: 'chat', text: t });
+    chatInput.value = ''; setTyping(false); e.preventDefault();
+  }
+  e.stopPropagation();
+});
+$('chat-toggle').onclick = () => document.body.classList.toggle('chat-open');
+
+// ---------- pads ----------
+const padA = $('pad-A'), padB = $('pad-B');
+const locked = (): boolean => !!lastSnap && level !== 'easy' && lastSnap.driver >= 0 && lastSnap.driver !== seat;
+const canPlay = (): boolean => seat >= 0 && !spectator && phase === 'playing';
+function pressA(): void {
+  if (!canPlay()) return;
+  net.send({ t: 'in', k: 'A' }); fx.flashA[seat] = performance.now(); snd.sClick();
+}
+function downB(): void {
+  if (!canPlay() || myHeld || locked()) return;
+  myHeld = true; fx.localHeld[seat] = true; padB.classList.add('down'); net.send({ t: 'in', k: 'Bd' }); snd.sClick();
+}
+function upB(): void {
+  if (!myHeld) return;
+  myHeld = false; fx.localHeld[seat] = false; padB.classList.remove('down'); net.send({ t: 'in', k: 'Bu' });
+}
+let lastPtrA = 0;
+padA.addEventListener('pointerdown', (e) => { e.preventDefault(); lastPtrA = performance.now(); padA.classList.add('down'); pressA(); });
+const clrA = (): void => padA.classList.remove('down');
+padA.addEventListener('pointerup', clrA); padA.addEventListener('pointercancel', clrA); padA.addEventListener('pointerleave', clrA);
+padA.addEventListener('click', () => { if (performance.now() - lastPtrA > 500) pressA(); }); // synthetic clicks (agents)
+padB.addEventListener('pointerdown', (e) => { e.preventDefault(); try { padB.setPointerCapture(e.pointerId); } catch { /* ignore */ } downB(); });
+padB.addEventListener('pointerup', upB); padB.addEventListener('pointercancel', upB); padB.addEventListener('lostpointercapture', upB);
+padB.addEventListener('contextmenu', (e) => e.preventDefault()); padA.addEventListener('contextmenu', (e) => e.preventDefault());
+window.addEventListener('blur', upB);
+window.addEventListener('keydown', (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target as HTMLElement | null;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'a') { padA.classList.add('down'); pressA(); } else if (k === 'b') downB();
+});
+window.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); if (k === 'a') clrA(); else if (k === 'b') upB(); });
+$('mute').onclick = () => { snd.setMuted(!snd.isMuted()); $('mute').style.opacity = snd.isMuted() ? '.4' : '1'; };
+
+// ---------- render loop ----------
+const canvas = $<HTMLCanvasElement>('arena');
+const ctx = canvas.getContext('2d')!;
+const idleSnap: Snapshot | null = null;
+function current(now: number): Snapshot | null {
+  if (!buf.length) return idleSnap;
+  const t = now - INTERP_MS;
+  if (t <= buf[0].at) return buf[0].s;
+  for (let i = buf.length - 1; i > 0; i--) {
+    if (buf[i - 1].at <= t) {
+      const a = buf[i - 1], b = buf[i];
+      if (t >= b.at) return b.s;
+      return interpSnap(a.s, b.s, (t - a.at) / Math.max(1, b.at - a.at));
+    }
+  }
+  return buf[buf.length - 1].s;
+}
+const mmss = (ms: number): string => { const t = Math.ceil(ms / 1000); return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+function frame(now: number): void {
+  const { w, h } = resizeCanvas(canvas);
+  const s = current(now);
+  const v: DrawView = { snap: s ?? emptyView(), typing, level, now, fx };
+  drawArena(ctx, w, h, v);
+  if (lastSnap) $('clock').textContent = mmss(lastSnap.clockMs);
+  requestAnimationFrame(frame);
+}
+function emptyView(): Snapshot {
+  // pre-game: bare triangle with idle links so the arena is not empty
+  const d = (i: number): number => Math.hypot(CORNERS[i].x, CORNERS[i].y);
+  return { tick: 0, status: 'playing', trap: { x: 0, y: 0 }, puck: { x: 9999, y: 9999 }, driver: -1, held: [false, false, false], ageA: [-1, -1, -1], ageB: [-1, -1, -1], capture: 0, clockMs: 0, jumpInMs: -1,
+    links: [0, 1, 2].map((i) => ({ mode: 'rope' as const, L: d(i) + 20, dist: d(i), slack: 20, contact: false, strain: false, blockers: [], working: false })) };
+}
+requestAnimationFrame(frame);
+
+// round dots + pad B lock glyph (cheap DOM updates at 10 Hz) + text mirror
+function status(): string { return phase === 'between' ? 'between' : phase; }
+setInterval(() => {
+  $('rounds').textContent = '●'.repeat(Math.min(round, rounds)) + '○'.repeat(Math.max(0, rounds - round));
+  const lk = locked();
+  padB.dataset.locked = lk ? '1' : '0';
+  $('pad-B-label').textContent = lk && lastSnap ? SEAT_GLYPHS[lastSnap.driver] : 'B';
+  (padB as HTMLButtonElement).setAttribute('aria-disabled', lk ? 'true' : 'false');
+  const st = { status: status(), level, round, rounds, you: seat, snap: lastSnap };
+  const mirror = $('arena-state');
+  mirror.textContent = stateText(st);
+  mirror.dataset.state = JSON.stringify(stateJson(st));
+}, 100);
+setInterval(() => net.send({ t: 'ping', c: Date.now() }), 15000);
+
+// ---------- boot ----------
+const qc = q.get('code');
+if (qc && /^[A-Za-z]{4}$/.test(qc)) connectAndJoin(qc, q.get('spectate') ? 'spectator' : wantKind);
