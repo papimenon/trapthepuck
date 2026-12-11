@@ -26,19 +26,20 @@
   <div id="main">
     <div id="arena-wrap">
       <canvas id="arena"></canvas>
-      <div id="instruction">Work together.</div>
       <div id="overlay" class="hidden"></div>
     </div>
-    <aside id="chat">
-      <div id="chat-log"></div>
-      <div id="chat-foot"><input id="chat-input" maxlength="280" autocomplete="off" placeholder="…"><span id="budget-left"></span></div>
+    <aside id="chat" aria-label="chat">
+      <button id="chat-toggle" type="button" title="chat" aria-label="toggle chat"><span class="peek-hint">💬</span><span class="close-hint">▾</span></button>
+      <div id="chat-log" aria-live="polite"></div>
+      <div id="chat-typing"></div>
+      <div id="chat-hint">Work together.</div>
+      <div id="chat-foot"><input id="chat-input" maxlength="280" autocomplete="off" placeholder="say something" enterkeyhint="send"><span id="budget-left"></span></div>
     </aside>
+    <div id="pads">
+      <button id="pad-A" class="pad" aria-label="A">A</button>
+      <button id="pad-B" class="pad" aria-label="B"><span id="pad-B-label">B</span></button>
+    </div>
   </div>
-  <div id="pads">
-    <button id="pad-A" class="pad" aria-label="A">A</button>
-    <button id="pad-B" class="pad" aria-label="B"><span id="pad-B-label">B</span></button>
-  </div>
-  <button id="chat-toggle" title="chat">💬</button>
 </div>
 <pre id="arena-state" data-state="{}"></pre>
 <script src="/app.js" type="module"></script>

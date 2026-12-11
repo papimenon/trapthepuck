@@ -13,7 +13,8 @@
     "metrics": "tsx scripts/metrics.ts",
     "smoke": "tsx scripts/smoke.ts",
     "build:client": "node scripts/build-client.mjs",
-    "mock": "tsx scripts/mock-server.ts"
+    "mock": "tsx scripts/mock-server.ts",
+    "e2e": "node e2e/chat.mjs"
   },
   "dependencies": {
     "ws": "^8.23.2"
@@ -22,6 +23,7 @@
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
+    "playwright": "^1.66.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

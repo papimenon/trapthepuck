@@ -197,6 +197,7 @@ function onSnap(s: Snapshot, ty: boolean[]): void {
 // ---------- chat ----------
 const chatLog = $('chat-log');
 function addChat(m: ChatMsg): void {
+  if (m.system && m.text === 'Work together.') return; // shown permanently above the input
   const row = el('div', m.system || m.seat < 0 ? 'm sys' : 'm');
   if (!m.system && m.seat >= 0) {
     const who = el('span', 'who', `${SEAT_GLYPHS[m.seat] ?? '?'} ${m.name}`);
@@ -227,7 +228,14 @@ chatInput.addEventListener('keydown', (e) => {
   }
   e.stopPropagation();
 });
-$('chat-toggle').onclick = () => document.body.classList.toggle('chat-open');
+const chatBox = $('chat');
+const phoneLayout = (): boolean => getComputedStyle($('chat-toggle')).display !== 'none';
+chatBox.addEventListener('click', (e) => {
+  if (!phoneLayout()) return;
+  const open = document.body.classList.contains('chat-open');
+  if (!open) { document.body.classList.add('chat-open'); setTimeout(() => { if (seat >= 0) chatInput.focus(); }, 50); }
+  else if ((e.target as HTMLElement).closest('#chat-toggle')) { document.body.classList.remove('chat-open'); chatInput.blur(); }
+});
 
 // ---------- pads ----------
 const padA = $('pad-A'), padB = $('pad-B');
@@ -301,6 +309,8 @@ requestAnimationFrame(frame);
 // round dots + pad B lock glyph (cheap DOM updates at 10 Hz) + text mirror
 function status(): string { return phase === 'between' ? 'between' : phase; }
 setInterval(() => {
+  const typers = typing.map((t, k) => (t && k !== seat ? SEAT_GLYPHS[k] : '')).filter(Boolean).join(' ');
+  $('chat-typing').textContent = typers ? typers + ' …' : '';
   $('rounds').textContent = '●'.repeat(Math.min(round, rounds)) + '○'.repeat(Math.max(0, rounds - round));
   const lk = locked();
   padB.dataset.locked = lk ? '1' : '0';
