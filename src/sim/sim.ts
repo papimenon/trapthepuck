@@ -132,7 +132,7 @@ function toggleLink(s: SimState, seat: number): void {
   const l = s.links[seat];
   const d = dist(s.trap, CORNERS[seat]);
   s.lastA[seat] = s.tick;
-  if (d < MIN_L || d > MAX_L) return; // cannot represent this distance as a link: no-op
+  // A is always available: any distance is a legal link length (B clamps relative to it).
   l.mode = l.mode === 'rope' ? 'bar' : 'rope';
   l.L = d; // new mode starts at the current distance: trap never moves
 }
@@ -152,21 +152,35 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
     if (s.driver === seat) { s.driver = -1; s.lastDrove[seat] = tick; }
     s.lastB[seat] = tick;
   };
-  const heldBefore = s.bHeld.slice();
   const valid = (e: InputEvent): boolean => e.seat >= 0 && e.seat < 3;
-  for (const e of events) if (e.kind === 'Bu' && valid(e) && heldBefore[e.seat]) release(e.seat);
-  const downs: number[] = [];
-  for (const e of events) {
-    if (e.kind === 'Bd' && valid(e) && !s.bHeld[e.seat]) { s.bHeld[e.seat] = true; s.bSince[e.seat] = tick; downs.push(e.seat); }
-  }
-  if (s.level !== 'easy' && s.driver < 0 && downs.length) {
+  // Dry run (sequential) to find which seats actually press this tick, for the lock tie-break.
+  let winner = -1;
+  if (s.level !== 'easy' && s.driver < 0) {
+    const h = s.bHeld.slice();
+    const pressed = new Set<number>();
+    for (const e of events) {
+      if (!valid(e)) continue;
+      if (e.kind === 'Bd' && !h[e.seat]) { h[e.seat] = true; pressed.add(e.seat); } else if (e.kind === 'Bu') h[e.seat] = false;
+    }
     // First to press takes the lock; same-tick tie -> seat that drove least recently.
-    let w = downs[0];
-    for (const d of downs) if (s.lastDrove[d] < s.lastDrove[w] || (s.lastDrove[d] === s.lastDrove[w] && d < w)) w = d;
-    s.driver = w;
-    s.lastDrove[w] = tick;
+    for (const d of pressed) if (winner < 0 || s.lastDrove[d] < s.lastDrove[winner] || (s.lastDrove[d] === s.lastDrove[winner] && d < winner)) winner = d;
   }
-  for (const e of events) if (e.kind === 'Bu' && valid(e) && !heldBefore[e.seat]) release(e.seat);
+  const takeLock = (seat: number): void => { s.driver = seat; s.lastDrove[seat] = tick; };
+  const pressedNow: number[] = [];
+  // B transitions are processed strictly in order so (Bu, Bd, Bu) ends released with the lock freed.
+  for (const e of events) {
+    if (!valid(e)) continue;
+    if (e.kind === 'Bd' && !s.bHeld[e.seat]) {
+      s.bHeld[e.seat] = true; s.bSince[e.seat] = tick; pressedNow.push(e.seat);
+      if (s.level !== 'easy' && s.driver < 0 && e.seat === winner) takeLock(e.seat);
+    } else if (e.kind === 'Bu') release(e.seat);
+  }
+  if (s.level !== 'easy' && s.driver < 0) {
+    // Winner let go within the tick: the lock goes to the best remaining seat still holding from this tick.
+    let w = -1;
+    for (const d of pressedNow) if (s.bHeld[d] && (w < 0 || s.lastDrove[d] < s.lastDrove[w] || (s.lastDrove[d] === s.lastDrove[w] && d < w))) w = d;
+    if (w >= 0) takeLock(w);
+  }
 
   // 1) apply B
   const prevL = s.links.map((l) => l.L);
@@ -175,9 +189,12 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
   for (let i = 0; i < 3; i++) {
     const cont = s.bHeld[i] && tick - s.bSince[i] >= TAP_TICKS && canDrive(s, i);
     if (!cont && !nudge[i]) continue;
-    const amt = nudge[i] ? NUDGE : RATE / TICK_HZ;
+    // Crossing the tap threshold applies the held time retroactively so a 1 s hold is 40u.
+    const amt = nudge[i] ? NUDGE : (RATE / TICK_HZ) * (tick - s.bSince[i] === TAP_TICKS ? TAP_TICKS + 1 : 1);
     const l = s.links[i];
-    const nl = Math.min(MAX_L, Math.max(MIN_L, l.L + (l.mode === 'rope' ? -amt : amt)));
+    // Clamp to [MIN_L, MAX_L], but never yank a link that A left outside that range.
+    const lo = Math.min(MIN_L, l.L), hi = Math.max(MAX_L, l.L);
+    const nl = Math.min(hi, Math.max(lo, l.L + (l.mode === 'rope' ? -amt : amt)));
     delta[i] = nl - l.L;
     if (delta[i] !== 0) { l.L = nl; s.working[i] = true; }
   }
@@ -208,7 +225,7 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
   // bars catch up: slide out to keep touching
   for (let i = 0; i < 3; i++) {
     const l = s.links[i];
-    if (l.mode === 'bar') { const d = dist(s.trap, CORNERS[i]); if (d > l.L) l.L = Math.min(MAX_L, d); }
+    if (l.mode === 'bar') { const d = dist(s.trap, CORNERS[i]); if (d > l.L) l.L = d; }
   }
 
   s.tick++;
