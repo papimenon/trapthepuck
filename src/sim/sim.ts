@@ -1,0 +1,288 @@
+/**
+ * Deterministic, pure, fixed 60 Hz simulation. No DOM / Node dependencies.
+ * Same code runs on the server (authoritative), in the browser (replay) and in tests.
+ */
+import { CORNERS, EDGES, Vec, clampToWalls, dist, edgeClearance } from './geometry';
+import { rngNext } from './rng';
+
+export type Level = 'easy' | 'standard' | 'hard';
+export type InputKind = 'A' | 'Bd' | 'Bu';
+export interface InputEvent { tick: number; seat: number; kind: InputKind }
+export type LinkMode = 'rope' | 'bar';
+
+export const TICK_HZ = 60;
+export const ROUND_TICKS = 3 * 60 * TICK_HZ;
+export const CAPTURE_TICKS = 1 * TICK_HZ;
+export const CAPTURE_DIST = 6;
+export const TRAP_R = 18;
+export const PUCK_R = 12;
+export const MIN_L = 40;
+export const MAX_L = 560;
+export const RATE = 40; // u per second
+export const NUDGE = 3;
+export const TAP_TICKS = 9; // 150 ms
+export const STRAIN_TICKS = 18; // 300 ms
+export const JUMP_TICKS = 30 * TICK_HZ;
+export const START_SLACK = 20;
+export const EPS = 0.02;
+const SOLVE_ITERS = 40;
+
+export interface Link { mode: LinkMode; L: number; strainUntil: number; blockers: number[] }
+
+export interface SimState {
+  seed: number;
+  level: Level;
+  tick: number;
+  rng: number;
+  trap: Vec;
+  puck: Vec;
+  links: Link[];
+  bHeld: boolean[];
+  bSince: number[];
+  driver: number;
+  lastDrove: number[];
+  lastA: number[];
+  lastB: number[];
+  working: boolean[];
+  capture: number;
+  jumpAt: number;
+  status: 'playing' | 'won' | 'timeout';
+  endTick: number;
+}
+
+export interface LinkSnap {
+  mode: LinkMode; L: number; dist: number; slack: number; contact: boolean;
+  strain: boolean; blockers: number[]; working: boolean;
+}
+export interface Snapshot {
+  tick: number; status: SimState['status']; trap: Vec; puck: Vec; links: LinkSnap[];
+  driver: number; held: boolean[]; ageA: number[]; ageB: number[];
+  capture: number; clockMs: number; jumpInMs: number;
+}
+
+export function canDrive(s: SimState, seat: number): boolean {
+  return s.level === 'easy' || s.driver === seat;
+}
+
+function wallDist(p: Vec): number { return edgeClearance(p); }
+
+/** Random puck point: >=60u from every edge and >=100u from the trap. */
+export function samplePuck(s: SimState): Vec {
+  const minX = CORNERS[2].x, maxX = CORNERS[1].x, minY = CORNERS[0].y, maxY = CORNERS[1].y;
+  for (let i = 0; i < 2000; i++) {
+    const p = { x: minX + rngNext(s) * (maxX - minX), y: minY + rngNext(s) * (maxY - minY) };
+    if (wallDist(p) >= 60 && dist(p, s.trap) >= 100) return p;
+  }
+  // Fallback: farthest inner-triangle vertex from the trap (deterministic).
+  let best = { x: 0, y: 0 }, bd = -1;
+  for (const c of CORNERS) {
+    const p = { x: c.x * 0.35, y: c.y * 0.35 };
+    if (dist(p, s.trap) > bd) { bd = dist(p, s.trap); best = p; }
+  }
+  return best;
+}
+
+export function createSim(opts: { seed: number; level: Level }): SimState {
+  const trap = { x: 0, y: 0 };
+  const s: SimState = {
+    seed: opts.seed >>> 0, level: opts.level, tick: 0, rng: opts.seed >>> 0,
+    trap, puck: { x: 0, y: 0 },
+    links: CORNERS.map((c) => ({ mode: 'rope' as LinkMode, L: dist(trap, c) + START_SLACK, strainUntil: -1, blockers: [] })),
+    bHeld: [false, false, false], bSince: [-1, -1, -1], driver: -1, lastDrove: [-1, -1, -1],
+    lastA: [-1, -1, -1], lastB: [-1, -1, -1], working: [false, false, false],
+    capture: 0, jumpAt: opts.level === 'hard' ? JUMP_TICKS : -1, status: 'playing', endTick: -1,
+  };
+  s.puck = samplePuck(s);
+  return s;
+}
+
+/** Project T onto each limit in turn, then walls; repeat. Marks which links actually pushed T. */
+function solve(s: SimState, T: Vec, active: boolean[]): void {
+  active[0] = active[1] = active[2] = false;
+  for (let it = 0; it < SOLVE_ITERS; it++) {
+    let moved = false;
+    for (let i = 0; i < 3; i++) {
+      const P = CORNERS[i], l = s.links[i];
+      const dx = T.x - P.x, dy = T.y - P.y;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (l.mode === 'rope' ? d > l.L : d < l.L) {
+        if (d < 1e-9) continue;
+        const k = l.L / d;
+        const nx = P.x + dx * k, ny = P.y + dy * k;
+        if (Math.abs(nx - T.x) + Math.abs(ny - T.y) > 1e-7) { active[i] = true; moved = true; }
+        T.x = nx; T.y = ny;
+      }
+    }
+    if (clampToWalls(T, TRAP_R)) moved = true;
+    if (!moved) break;
+  }
+}
+
+function violation(s: SimState, T: Vec): number {
+  let v = TRAP_R - wallDist(T);
+  for (let i = 0; i < 3; i++) {
+    const d = dist(T, CORNERS[i]), l = s.links[i];
+    v = Math.max(v, l.mode === 'rope' ? d - l.L : l.L - d);
+  }
+  return v;
+}
+
+function toggleLink(s: SimState, seat: number): void {
+  const l = s.links[seat];
+  const d = dist(s.trap, CORNERS[seat]);
+  s.lastA[seat] = s.tick;
+  if (d < MIN_L || d > MAX_L) return; // cannot represent this distance as a link: no-op
+  l.mode = l.mode === 'rope' ? 'bar' : 'rope';
+  l.L = d; // new mode starts at the current distance: trap never moves
+}
+
+/** Advance one tick. `events` are the inputs applied on this tick (their .tick is ignored). */
+export function stepSim(s: SimState, events: readonly InputEvent[]): void {
+  if (s.status !== 'playing') return;
+  const tick = s.tick;
+
+  for (const e of events) if (e.kind === 'A' && e.seat >= 0 && e.seat < 3) toggleLink(s, e.seat);
+
+  const nudge = [false, false, false];
+  const release = (seat: number): void => {
+    if (!s.bHeld[seat]) return;
+    if (tick - s.bSince[seat] < TAP_TICKS && canDrive(s, seat)) nudge[seat] = true;
+    s.bHeld[seat] = false;
+    if (s.driver === seat) { s.driver = -1; s.lastDrove[seat] = tick; }
+    s.lastB[seat] = tick;
+  };
+  const heldBefore = s.bHeld.slice();
+  const valid = (e: InputEvent): boolean => e.seat >= 0 && e.seat < 3;
+  for (const e of events) if (e.kind === 'Bu' && valid(e) && heldBefore[e.seat]) release(e.seat);
+  const downs: number[] = [];
+  for (const e of events) {
+    if (e.kind === 'Bd' && valid(e) && !s.bHeld[e.seat]) { s.bHeld[e.seat] = true; s.bSince[e.seat] = tick; downs.push(e.seat); }
+  }
+  if (s.level !== 'easy' && s.driver < 0 && downs.length) {
+    // First to press takes the lock; same-tick tie -> seat that drove least recently.
+    let w = downs[0];
+    for (const d of downs) if (s.lastDrove[d] < s.lastDrove[w] || (s.lastDrove[d] === s.lastDrove[w] && d < w)) w = d;
+    s.driver = w;
+    s.lastDrove[w] = tick;
+  }
+  for (const e of events) if (e.kind === 'Bu' && valid(e) && !heldBefore[e.seat]) release(e.seat);
+
+  // 1) apply B
+  const prevL = s.links.map((l) => l.L);
+  const delta = [0, 0, 0];
+  s.working = [false, false, false];
+  for (let i = 0; i < 3; i++) {
+    const cont = s.bHeld[i] && tick - s.bSince[i] >= TAP_TICKS && canDrive(s, i);
+    if (!cont && !nudge[i]) continue;
+    const amt = nudge[i] ? NUDGE : RATE / TICK_HZ;
+    const l = s.links[i];
+    const nl = Math.min(MAX_L, Math.max(MIN_L, l.L + (l.mode === 'rope' ? -amt : amt)));
+    delta[i] = nl - l.L;
+    if (delta[i] !== 0) { l.L = nl; s.working[i] = true; }
+  }
+
+  // 2) solve, 3) check + undo (rotating seat order for fairness)
+  if (delta.some((d) => d !== 0)) {
+    const prevT = { x: s.trap.x, y: s.trap.y };
+    const active = [false, false, false];
+    let T = { x: prevT.x, y: prevT.y };
+    solve(s, T, active);
+    if (violation(s, T) > EPS) {
+      const order = [0, 1, 2].map((k) => (k + tick) % 3).filter((i) => delta[i] !== 0);
+      for (const i of order) {
+        const blockers = [0, 1, 2].filter((j) => j !== i && active[j]);
+        s.links[i].L = prevL[i];
+        s.working[i] = false;
+        s.links[i].strainUntil = tick + STRAIN_TICKS;
+        s.links[i].blockers = blockers;
+        delta[i] = 0;
+        T = { x: prevT.x, y: prevT.y };
+        solve(s, T, active);
+        if (violation(s, T) <= EPS) break;
+      }
+      if (violation(s, T) > EPS) T = prevT;
+    }
+    s.trap = T;
+  }
+  // bars catch up: slide out to keep touching
+  for (let i = 0; i < 3; i++) {
+    const l = s.links[i];
+    if (l.mode === 'bar') { const d = dist(s.trap, CORNERS[i]); if (d > l.L) l.L = Math.min(MAX_L, d); }
+  }
+
+  s.tick++;
+  // capture
+  if (dist(s.trap, s.puck) <= CAPTURE_DIST + 1e-9) s.capture++; else s.capture = 0;
+  if (s.capture >= CAPTURE_TICKS) { s.status = 'won'; s.endTick = s.tick; return; }
+  if (s.level === 'hard' && s.jumpAt >= 0 && s.tick >= s.jumpAt && s.capture === 0) {
+    s.puck = samplePuck(s);
+    s.jumpAt = s.tick + JUMP_TICKS;
+  }
+  if (s.tick >= ROUND_TICKS) { s.status = 'timeout'; s.endTick = s.tick; }
+}
+
+export function snapshot(s: SimState): Snapshot {
+  const ms = (t: number): number => (t < 0 ? -1 : Math.round(((s.tick - t) * 1000) / TICK_HZ));
+  return {
+    tick: s.tick, status: s.status,
+    trap: { x: s.trap.x, y: s.trap.y }, puck: { x: s.puck.x, y: s.puck.y },
+    links: s.links.map((l, i) => {
+      const d = dist(s.trap, CORNERS[i]);
+      const slack = l.mode === 'rope' ? l.L - d : d - l.L;
+      const strain = s.tick < l.strainUntil;
+      return { mode: l.mode, L: l.L, dist: d, slack: Math.max(0, slack), contact: slack <= 0.05, strain, blockers: strain ? l.blockers.slice() : [], working: s.working[i] };
+    }),
+    driver: s.driver, held: s.bHeld.slice(), ageA: s.lastA.map(ms), ageB: s.lastB.map(ms),
+    capture: s.capture / TICK_HZ,
+    clockMs: Math.max(0, Math.round(((ROUND_TICKS - s.tick) * 1000) / TICK_HZ)),
+    jumpInMs: s.level === 'hard' && s.jumpAt >= 0 ? Math.max(0, Math.round(((s.jumpAt - s.tick) * 1000) / TICK_HZ)) : -1,
+  };
+}
+
+export interface RoundLog {
+  round: number; seed: number; level: Level; events: InputEvent[]; ticks: number;
+  result: 'won' | 'timeout' | 'aborted';
+}
+
+/** Re-simulate a round from seed + inputs. `onTick` is called after every step (and once at tick 0). */
+export function replayRound(log: RoundLog, onTick?: (s: SimState) => void): SimState {
+  const s = createSim({ seed: log.seed, level: log.level });
+  onTick?.(s);
+  let idx = 0;
+  const ev = log.events;
+  for (let t = 0; t < log.ticks; t++) {
+    const batch: InputEvent[] = [];
+    while (idx < ev.length && ev[idx].tick <= t) { if (ev[idx].tick === t) batch.push(ev[idx]); idx++; }
+    stepSim(s, batch);
+    onTick?.(s);
+    if (s.status !== 'playing') break;
+  }
+  return s;
+}
+
+/**
+ * First-order free directions at the current state (test/analysis helper): unit directions
+ * along which the trap can move without violating any touching limit or wall.
+ */
+export function freeDirections(s: SimState, samples = 360, tol = 0.05): Vec[] {
+  const out: Vec[] = [];
+  for (let k = 0; k < samples; k++) {
+    const a = (k / samples) * Math.PI * 2;
+    const v = { x: Math.cos(a), y: Math.sin(a) };
+    let ok = true;
+    for (let i = 0; i < 3 && ok; i++) {
+      const l = s.links[i];
+      const d = dist(s.trap, CORNERS[i]);
+      const ux = (s.trap.x - CORNERS[i].x) / d, uy = (s.trap.y - CORNERS[i].y) / d;
+      const dot = v.x * ux + v.y * uy;
+      if (l.mode === 'rope' && l.L - d <= tol && dot > 1e-9) ok = false;
+      if (l.mode === 'bar' && d - l.L <= tol && dot < -1e-9) ok = false;
+    }
+    for (const e of EDGES) {
+      const c = e.nx * (s.trap.x - e.a.x) + e.ny * (s.trap.y - e.a.y);
+      if (c - TRAP_R <= tol && v.x * e.nx + v.y * e.ny < -1e-9) ok = false;
+    }
+    if (ok) out.push(v);
+  }
+  return out;
+}
