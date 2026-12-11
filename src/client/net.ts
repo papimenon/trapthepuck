@@ -13,6 +13,11 @@ export class Net {
     ws.onmessage = (e) => { try { this.onmsg(JSON.parse(String(e.data)) as ServerMsg); } catch { /* ignore malformed */ } };
     ws.onclose = () => this.onclose();
   }
+  close(): void {
+    const ws = this.ws;
+    this.ws = null; this.queue = [];
+    if (ws) { ws.onclose = null; ws.onmessage = null; ws.close(); }
+  }
   send(m: ClientMsg): void {
     const d = JSON.stringify(m);
     if (this.ws && this.ws.readyState === 1) this.ws.send(d); else this.queue.push(d);
