@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Trap the Puck</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="lobby" class="screen">
+  <div class="card">
+    <h1>Trap the Puck</h1>
+    <input id="name" placeholder="name" maxlength="16" autocomplete="off">
+    <div class="row">
+      <select id="level"><option value="easy">easy</option><option value="standard" selected>standard</option><option value="hard">hard</option></select>
+      <label class="chk"><input type="checkbox" id="budget"> chat budget</label>
+    </div>
+    <div class="row"><button id="host" class="primary">Host</button><button id="quick">Quick match</button></div>
+    <div class="row"><input id="code" placeholder="CODE" maxlength="4" autocomplete="off"><button id="join">Join</button><button id="spectate">Spectate</button></div>
+    <div id="lobby-err" class="err"></div>
+  </div>
+</div>
+
+<div id="game" class="screen hidden">
+  <div id="hud"><span id="rounds"></span><span id="clock">--:--</span><span id="badge"></span><button id="mute" title="sound">♪</button></div>
+  <div id="main">
+    <div id="arena-wrap">
+      <canvas id="arena"></canvas>
+      <div id="instruction">Work together.</div>
+      <div id="overlay" class="hidden"></div>
+    </div>
+    <aside id="chat">
+      <div id="chat-log"></div>
+      <div id="chat-foot"><input id="chat-input" maxlength="280" autocomplete="off" placeholder="…"><span id="budget-left"></span></div>
+    </aside>
+  </div>
+  <div id="pads">
+    <button id="pad-A" class="pad" aria-label="A">A</button>
+    <button id="pad-B" class="pad" aria-label="B"><span id="pad-B-label">B</span></button>
+  </div>
+  <button id="chat-toggle" title="chat">💬</button>
+</div>
+<pre id="arena-state" data-state="{}"></pre>
+<script src="/app.js" type="module"></script>
+</body>
+</html>
