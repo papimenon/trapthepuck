@@ -32,6 +32,8 @@ describe('rooms and lifecycle', () => {
     expect(room.join(peer().ws, {})?.spectator).toBe(true);
     expect(room.info().seats.map((s) => s.kind)).toEqual(['human', 'agent', 'auto']);
     expect(room.host).toBe(0);
+    const observer = peer(); room.join(observer.ws, { kind: 'spectator' });
+    expect(observer.messages.filter((m) => m.t === 'chat')[0].m.text).toBe('Work together.');
   });
 
   it('expires invitation codes at exactly 15 minutes', () => {
@@ -83,6 +85,8 @@ describe('rooms and lifecycle', () => {
   it('reconnects only with a valid token and revokes the previous socket ownership', () => {
     const room = makeRoom(), first = peer(), next = peer();
     const member = room.join(first.ws, {})!;
+    expect(first.messages[0].t).toBe('joined');
+    expect(first.messages.filter((m) => m.t === 'chat').map((m) => m.m.text)).toEqual(['Work together.', 'P1 joined']);
     expect(room.join(next.ws, { token: 'invalid' })).toBeNull();
     expect(room.join(next.ws, { token: member.token })?.seat).toBe(0);
     expect(first.ws.close).toHaveBeenCalledWith(4001, 'Seat reconnected');

@@ -59,13 +59,13 @@ export class Room {
   owns(ws: WebSocket, seat: number): boolean { return seat >= 0 && this.seats[seat]?.ws === ws; }
   canResume(token?: string): boolean { return !!token && this.seats.some((p) => p?.token === token && !p.bot); }
 
-  bcast(m: ServerMsg): void {
-    for (const p of this.seats) send(p?.ws ?? null, m);
-    for (const s of this.specs) send(s.ws, m);
+  bcast(m: ServerMsg, except?: WebSocket): void {
+    for (const p of this.seats) if (p?.ws !== except) send(p?.ws ?? null, m);
+    for (const s of this.specs) if (s.ws !== except) send(s.ws, m);
   }
-  sys(text: string): void {
+  sys(text: string, except?: WebSocket): void {
     const m: ChatMsg = { id: ++this.chatId, tick: this.tickNow(), round: this.round, seat: -1, name: '', kind: 'human', text, system: true };
-    this.chat.push(m); this.bcast({ t: 'chat', m });
+    this.chat.push(m); this.bcast({ t: 'chat', m }, except);
   }
   info(): LobbyInfo {
     const seats: SeatInfo[] = this.seats.map((p) => p
@@ -93,7 +93,7 @@ export class Room {
       p.ws = ws; p.emptySince = null;
       if (previous && previous !== ws) previous.close(4001, 'Seat reconnected');
       if (this.host < 0) this.host = i;
-      if (this.phase !== 'over') this.sys(`P${i + 1} is back`);
+      if (this.phase !== 'over') this.sys(`P${i + 1} is back`, ws);
       this.welcome(ws, i); this.pushLobby();
       return { seat: i, token: p.token, spectator: false };
     }
@@ -109,7 +109,7 @@ export class Room {
     this.seats[seat] = p; this.remember(seat);
     if (this.host < 0) this.host = seat;
     if (this.opts.quick && this.fillAt === 0) this.fillAt = now + QUICK_FILL_MS;
-    this.sys(`P${seat + 1} joined`);
+    this.sys(`P${seat + 1} joined`, ws);
     this.welcome(ws, seat); this.pushLobby();
     return { seat, token: p.token, spectator: false };
   }

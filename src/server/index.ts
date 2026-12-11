@@ -166,7 +166,7 @@ export async function createGameServer(options: ServerOptions = {}) {
     ws.on('error', () => {}); // close handles failed transports; do not log frame contents/tokens.
     ws.on('close', () => { alive.delete(ws); room?.leave(ws); });
     ws.on('message', (data, binary) => {
-      const time = Date.now();
+      const time = now();
       while (traffic.length && time - traffic[0] >= 1000) traffic.shift();
       if (traffic.length >= 60) { ws.close(1008, 'Message rate exceeded'); return; }
       traffic.push(time);

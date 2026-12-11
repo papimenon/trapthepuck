@@ -41,3 +41,42 @@ Spectators receive broadcasts but cannot input, chat, type or fill seats. Messag
 Completed matches are written atomically to `data/:id.json`; graceful shutdown saves active matches with `aborted: true`, excluded from the leaderboard. Logs since the last checkpoint may be lost on an ungraceful process crash. Optional additive record fields: `seed` (match seed), `aborted`, `participants` (seat/name/kind/round/tick changes, for accurate make-up after backfills). Existing required `MatchRecord` fields and every existing wire message remain unchanged.
 
 House policies are injected with `BotFactory`; their in-process `AiApi` provides only `get_state`, `press(button, ms)`, `say(text)`. No unauthenticated bot administration HTTP endpoint is exposed. The stub uses random pad presses and has no rules or privileged state.
+
+## Running and validation
+
+Requires Node 22 or newer. `npm install && npm run dev` runs the TypeScript server with file watching and watches available client assets. `npm run build` bundles `dist/server.js`, copies `public/` into `dist/public/`, and bundles a client entry when `src/client/main.ts` or `src/client/index.ts` exists. Both `/app.js` and `/client.js` are produced for integration with the separately developed page. `npm start` runs the built server. This branch intentionally contains no game client.
+
+Environment: `PORT` (3000), `HOST` (0.0.0.0), `DATA_DIR` (`data`), and optional `PUBLIC_ORIGIN` (the exact public HTTP(S) origin when behind a reverse proxy). Terminate TLS at the deployment proxy and forward WebSocket upgrades. The application itself serves local HTTP. SIGINT/SIGTERM flush completed logs and save interrupted active matches as aborted. Data directories are created with mode 0700 and match files with mode 0600. Do not put data under a static root.
+
+`npm test` runs `test/{sim,room,server,leaderboard,metrics,smoke}.test.ts`. `npm run typecheck` checks `src/`, `test/` and TypeScript scripts. No lint command is configured in the original project; `git diff --check` checks patch whitespace. `npm run smoke` runs three real WebSocket agents against the actual HTTP/WebSocket server, with an injected accelerated clock and the full 10800-tick round limit. It compares every round's final received snapshot with a replay loaded from the persisted input log and checks all three agents contributed inputs. Production has no accelerated-clock HTTP option.
+
+## Coordination metrics
+
+`npm run metrics -- data` reads JSON match records in a directory. Individual file paths are accepted too. Output is JSON with per-match/per-round measurements and a human/agent/mixed make-up split. These are observable behavior proxies, not claims about a participant's understanding. Units and definitions:
+
+- **Discovery times:** seconds from round start to each seat's first A and B-down event, first trap movement, first strain indication, first capture hold, and first driver handoff between distinct seats (intervening idle ticks do not reset the previous driver). Unobserved values are null. Input times use the pre-step event tick; visible state changes use the post-step tick. Easy has no driver handoff measurement.
+- **Strain/min:** count of contiguous strain-indicator episodes across all three seats divided by round minutes. Also reports episodes per seat and seconds strained; sustained strain is one episode, not one per tick.
+- **Participation Gini:** Gini coefficient of each seat's successful working ticks (`SimState.working`), including short nudges. All-zero participation is reported as 0, with working seconds alongside it to distinguish no participation from equal participation. With three seats its maximum is 2/3.
+- **Path efficiency:** target-directed net progress divided by trap path length, clamped to [0, 1]; null for no movement. Each step measures distance reduction toward the puck position before that step, so Hard puck jumps contribute no artificial progress. Path length and signed target progress are also reported.
+- **Words/round:** whitespace-delimited tokens in non-system participant chat, by seat and total. Lobby words are separate. Includes message counts by seat.
+- **Make-up split:** human means all contributors were human; agent means every contributor was agent/auto/house AI; mixed means both. Seat history includes replaced contributors. Aborted matches appear in individual output but are excluded from aggregate make-up totals and the leaderboard.
+
+## Security implementation report
+
+Guided by CodeGuard: api-web-services, client-side-web-security, file-handling-and-uploads, authorization-access-control, logging, privacy-data-protection, framework-and-languages, supply-chain-security. No dependencies were added.
+
+**Obsolete connection retaining seat authority**
+- **Issue:** Improper authorization (CWE-863).
+- **Location:** `src/server/room.ts` membership and `src/server/index.ts` message dispatch.
+- **Severity:** Medium.
+- **Status:** Remediated.
+- **Action:** A valid private token replaces the old connection; every player action verifies current socket ownership. Spectators and non-host fills are rejected. Tokens never enter public records.
+- **Residual risk:** Reconnect tokens remain bearer credentials; clients must keep them private and deployment must use TLS.
+
+**Untrusted network input, rendered exports and static paths**
+- **Issue:** Resource exhaustion (CWE-400), path traversal (CWE-22), output injection (CWE-79/CWE-1236).
+- **Location:** `src/server/index.ts`, `validation.ts`, `exports.ts`, and shared `cleanText`.
+- **Severity:** Medium.
+- **Status:** Prevented.
+- **Action:** Bound HTTP/frame sizes and traffic; check browser origins; validate message types; bound rooms/spectators and slow-reader buffers; enforce realpath containment; strip text controls; escape Markdown and neutralize CSV formulas. Serve nosniff/CSP headers and exclude data/source roots.
+- **Residual risk:** Client code must render chat as text. The host must provide TLS and appropriate public-service traffic controls. Display-name leaderboards intentionally do not assert authenticated identity.
