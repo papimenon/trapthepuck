@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { Room, DEFAULT_ROUND_TICKS, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
+import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
 import { replayRound, snapshot } from '../src/sim';
 import type { ServerMsg } from '../src/shared/protocol';
 
@@ -41,9 +41,68 @@ describe('rooms and lifecycle', () => {
     const joined = room.join(peer().ws, {})!;
     vi.setSystemTime(room.expiresAt);
     expect(room.join(peer().ws, {})).toBeNull();
+    expect(room.join(peer().ws, { kind: 'spectator' })).toBeNull();
     expect(room.join(peer().ws, { token: joined.token })?.seat).toBe(0);
     expect(room.expiresAt - room.createdAt).toBe(LOBBY_TTL);
     expect(room.update(Date.now())).toBe(false);
+  });
+
+  it.each(['countdown', 'playing', 'between', 'over'] as const)('allows spectators past invitation expiry during %s', (phase) => {
+    const room = makeRoom(); start(room);
+    if (phase === 'over') room.finish(false, 0);
+    else room.phase = phase;
+    vi.setSystemTime(room.expiresAt);
+    const spectator = peer();
+    expect(room.join(spectator.ws, { kind: 'spectator' })?.spectator).toBe(true);
+    expect(spectator.messages.some((m) => m.t === 'lobby' && m.info.phase === phase)).toBe(true);
+    if (phase === 'over') expect(spectator.messages.at(-1)?.t).toBe('matchend');
+  });
+
+  it('keeps a new lobby available for its first player without allowing AI-only matches', () => {
+    const room = makeRoom({ quick: true });
+    const finish = vi.fn(); room.onFinish = finish;
+    room.join(peer().ws, { kind: 'spectator' });
+    room.fillWithAi(); advance(room, QUICK_FILL_MS);
+    expect(room.filled()).toBe(0); expect(room.phase).toBe('lobby');
+    expect(room.update(Date.now())).toBe(true);
+    room.abort();
+    expect(room.record).toBeNull(); expect(finish).not.toHaveBeenCalled();
+  });
+
+  it.each(['lobby', 'countdown', 'playing', 'between'] as const)('closes an abandoned %s before any AI backfill', (phase) => {
+    const room = makeRoom({ quick: true }), player = peer();
+    const finish = vi.fn(); room.onFinish = finish;
+    room.join(player.ws, {}); room.join(peer().ws, { kind: 'spectator' });
+    if (phase !== 'lobby') { room.fillWithAi(); room.update(Date.now()); }
+    if (phase === 'playing' || phase === 'between') advance(room, 3000);
+    if (phase === 'between') room.phase = 'between';
+    room.leave(player.ws);
+    vi.setSystemTime(Date.now() + QUICK_FILL_MS);
+    expect(room.update(Date.now())).toBe(false);
+    expect(room.phase).toBe('over'); expect(room.seats[0]?.kind).toBe('human');
+    expect(room.round).toBe(phase === 'playing' || phase === 'between' ? 1 : 0);
+    if (room.round) {
+      expect(room.record?.aborted).toBe(true); expect(finish).toHaveBeenCalledTimes(1);
+      expect(room.update(Date.now())).toBe(false); expect(finish).toHaveBeenCalledTimes(1);
+    } else {
+      expect(room.record).toBeNull(); expect(finish).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not count a closing socket as a connected player', () => {
+    const room = makeRoom(), player = peer();
+    room.join(player.ws, {}); room.fillWithAi();
+    Object.defineProperty(player.ws, 'readyState', { value: 2 });
+    expect(room.update(Date.now())).toBe(false);
+    expect(room.record).toBeNull(); expect(room.round).toBe(0);
+  });
+
+  it('refuses to record a round that never had a connected remote player', () => {
+    const room = makeRoom(), finish = vi.fn(); room.onFinish = finish;
+    room.join(peer().ws, { kind: 'spectator' });
+    room.round = 1;
+    room.finish(false, 0);
+    expect(room.record).toBeNull(); expect(finish).not.toHaveBeenCalled();
   });
 
   it('sends 3, 2, 1 before starting a 3-minute round and publishes 20 snapshots per second', () => {
@@ -120,7 +179,7 @@ describe('AI fills', () => {
 
   it.each(['lobby', 'playing'] as const)('reserves a leaver seat for 10 seconds during %s, then fills it', (phase) => {
     const room = makeRoom(), p = phase === 'playing' ? start(room)[0] : peer();
-    if (phase === 'lobby') room.join(p.ws, {});
+    if (phase === 'lobby') { room.join(p.ws, {}); room.join(peer().ws, {}); }
     const token = room.seats[0]!.token;
     room.leave(p.ws); advance(room, LEAVE_FILL_MS - 1);
     expect(room.seats[0]?.kind).toBe('human');
@@ -149,6 +208,31 @@ describe('AI fills', () => {
 });
 
 describe('rate limits and chat', () => {
+  it.each([false, true])('accepts a capped B release with its press already simulated: %s', (simulated) => {
+    const room = makeRoom(); start(room);
+    expect(room.input(0, 'Bd')).toBe(true);
+    if (simulated) advance(room, 200);
+    for (let i = 1; i < INPUT_CAP; i++) expect(room.input(0, 'A')).toBe(true);
+    expect(room.input(0, 'Bu')).toBe(true);
+    expect(room.input(0, 'Bu')).toBe(false);
+    expect(room.input(0, 'Bd')).toBe(false);
+    advance(room, 50);
+    expect(room.sim?.driver).toBe(-1); expect(room.sim?.bHeld[0]).toBe(false);
+    expect(room.events.filter((e) => e.kind === 'Bu')).toHaveLength(1);
+    room.abort();
+    expect(snapshot(replayRound(room.logs[0]))).toEqual(snapshot(room.sim!));
+  });
+
+  it('releases a house bot hold even after its input window fills', () => {
+    const room = new Room('TEST', { level: 'standard', quick: false, chatBudget: false, roundTicks: 60 }, Date.now, () => ({ tick() {} }));
+    room.join(peer().ws, {}); room.fillWithAi(); room.update(Date.now()); advance(room, 3000);
+    room.aiApi(1).press('B', 100);
+    for (let i = 1; i < INPUT_CAP; i++) expect(room.input(1, 'A')).toBe(true);
+    advance(room, 50); expect(room.sim?.bHeld[1]).toBe(true);
+    advance(room, 50); expect(room.sim?.bHeld[1]).toBe(false);
+    expect(room.seats[1]?.pending).toEqual([]);
+  });
+
   it('limits accepted inputs to 20 per rolling second per player', () => {
     const room = makeRoom(); start(room);
     for (let i = 0; i < 20; i++) expect(room.input(0, 'A')).toBe(true);

@@ -41,14 +41,17 @@ export class MatchStore {
       await rename(`${destination}.tmp`, destination);
     })();
     this.pending.set(record.id, operation);
-    // Keep the rejected promise for get/flush, while avoiding an unhandled rejection.
-    void operation.catch(() => console.error('Match persistence failed:', record.id));
+    // Retain only in-flight writes, and handle failures without poisoning reads.
+    void operation.then(
+      () => { this.pending.delete(record.id); },
+      () => { this.pending.delete(record.id); console.error('Match persistence failed:', record.id); },
+    );
   }
 
   async get(id: string): Promise<MatchRecord | undefined> {
     if (!MATCH_ID.test(id)) return undefined;
-    await this.pending.get(id);
+    await Promise.allSettled([this.pending.get(id)]);
     return this.records.get(id);
   }
-  async flush(): Promise<void> { await Promise.all(this.pending.values()); }
+  async flush(): Promise<void> { await Promise.allSettled(this.pending.values()); }
 }

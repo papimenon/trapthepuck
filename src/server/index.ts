@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AddressInfo } from 'node:net';
+import { isIP, type AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { TICK_HZ } from '../sim';
 import type { BotFactory } from './bot';
@@ -17,6 +17,7 @@ const BODY_LIMIT = 8192;
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 export interface ServerOptions {
   dataDir?: string; staticDir?: string; publicDir?: string; publicOrigin?: string;
+  trustProxy?: boolean;
   now?: () => number; autoTick?: boolean; roundTicks?: number; botFactory?: BotFactory;
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
@@ -44,6 +45,21 @@ function originAllowed(req: IncomingMessage, publicOrigin?: string): boolean {
     if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin !== origin) return false;
     return publicOrigin ? origin === publicOrigin : parsed.host === req.headers.host;
   } catch { return false; }
+}
+function clientIp(req: IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    // Trust one proxy: its appended address cannot be overridden by a client prefix.
+    const forwarded = req.headers['x-forwarded-for'];
+    const address = typeof forwarded === 'string' ? forwarded.split(',').at(-1)!.trim() : '';
+    if (isIP(address)) return address;
+  }
+  return req.socket.remoteAddress ?? '';
+}
+function websocketSources(req: IncomingMessage, publicOrigin?: string): string {
+  const host = publicOrigin ? new URL(publicOrigin).host : req.headers.host;
+  // A Host header must not inject CSP directives or broaden the destination list.
+  if (!host || !/^(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::\d{1,5})?$/i.test(host)) return '';
+  return ` ws://${host} wss://${host}`;
 }
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -79,21 +95,31 @@ export async function createGameServer(options: ServerOptions = {}) {
   const staticDir = resolve(options.staticDir ?? 'dist/public'), publicDir = resolve(options.publicDir ?? 'public');
   const requests = new RateLimit(120, 60_000), creates = new RateLimit(20, 60_000), connections = new RateLimit(60, 60_000);
   const publicOrigin = options.publicOrigin ? new URL(options.publicOrigin).origin : undefined;
+  const trustProxy = options.trustProxy ?? ['1', 'true'].includes(process.env.TRUST_PROXY ?? '');
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
-    const ip = req.socket.remoteAddress ?? '';
+    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'${websocketSources(req, publicOrigin)}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
+    const ip = clientIp(req, trustProxy);
     if (!requests.allow(ip, Date.now())) throw new HttpError(429, 'Too many requests');
     let url: URL, path: string;
     try { url = new URL(req.url ?? '/', 'http://localhost'); path = decodeURIComponent(url.pathname); }
     catch { throw new HttpError(400, 'Invalid URL'); }
-    if (req.method === 'POST' && (path === '/api/matches' || path === '/api/create')) {
+    if (req.method === 'POST' && ['/api/matches', '/api/create', '/api/rematch'].includes(path)) {
       if (!originAllowed(req, publicOrigin)) throw new HttpError(403, 'Origin not allowed');
       if (!creates.allow(ip, Date.now())) throw new HttpError(429, 'Too many matches');
       const input = await body(req);
+      if (path === '/api/rematch') {
+        if (!isObject(input) || Object.keys(input).some((k) => k !== 'code') ||
+            typeof input.code !== 'string' || !/^[a-z]{4}$/i.test(input.code)) throw new HttpError(400, 'Invalid match code');
+        const previous = rooms.get(input.code);
+        if (!previous || (previous.phase === 'lobby' && now() >= previous.expiresAt)) throw new HttpError(404, 'Match code expired or unknown');
+        if (rooms.rooms.size >= 1000) throw new HttpError(503, 'Room capacity reached');
+        const room = rooms.create(previous.opts.level, previous.opts.chatBudget);
+        json(res, 201, { code: room.code }); return;
+      }
       if (!isObject(input) || Object.keys(input).some((k) => k !== 'level' && k !== 'chatBudget') ||
           (input.level !== undefined && !isLevel(input.level)) || (input.chatBudget !== undefined && typeof input.chatBudget !== 'boolean')) throw new HttpError(400, 'Invalid match options');
       if (rooms.rooms.size >= 1000) throw new HttpError(503, 'Room capacity reached');
@@ -115,7 +141,7 @@ export async function createGameServer(options: ServerOptions = {}) {
     const lobby = /^\/api\/rooms\/([a-z]{4})$/i.exec(path);
     if (lobby) {
       const room = rooms.get(lobby[1]);
-      if (!room || now() >= room.expiresAt) throw new HttpError(404, 'Match code expired or unknown');
+      if (!room || (room.phase === 'lobby' && now() >= room.expiresAt)) throw new HttpError(404, 'Match code expired or unknown');
       json(res, 200, room.info()); return;
     }
     const match = /^\/api\/(?:matches|replay|export)\/([a-f0-9]+)(?:\/(replay|export))?$/.exec(path);
@@ -153,7 +179,7 @@ export async function createGameServer(options: ServerOptions = {}) {
     let path: string;
     try { path = new URL(req.url ?? '/', 'http://localhost').pathname; } catch { socket.destroy(); return; }
     if (!['/', '/ws'].includes(path) || !originAllowed(req, publicOrigin) ||
-        !connections.allow(req.socket.remoteAddress ?? '', Date.now()) || wss.clients.size >= 3000) {
+        !connections.allow(clientIp(req, trustProxy), Date.now()) || wss.clients.size >= 3000) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));

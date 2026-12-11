@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,8 +11,8 @@ import type { MatchRecord, ServerMsg } from '../src/shared/protocol';
 type App = Awaited<ReturnType<typeof createGameServer>>;
 let app: App, root: string, base: string, now: number;
 let sockets: WebSocket[];
-async function client() {
-  const ws = new WebSocket(base.replace('http', 'ws') + '/ws');
+async function client(headers: Record<string, string> = {}) {
+  const ws = new WebSocket(base.replace('http', 'ws') + '/ws', { headers });
   sockets.push(ws);
   const messages: ServerMsg[] = [];
   ws.on('message', (data) => {
@@ -33,7 +33,7 @@ async function client() {
     ws.send(JSON.stringify(message)); ws.send(JSON.stringify({ t: 'ping', c })); await response;
   } };
 }
-const post = (payload: unknown = {}) => fetch(base + '/api/matches', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+const post = (payload: unknown = {}, path = '/api/matches', headers: Record<string, string> = {}) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
 const record = (): MatchRecord => ({ id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
   seats: [0, 1, 2].map((i) => ({ name: i === 0 ? '=SUM(1,2)' : 'Player', kind: 'human' })),
   rounds: [{ round: 1, seed: 42, level: 'standard', ticks: 60, roundTicks: 60, events: [{ tick: 0, seat: 0, kind: 'A' }], result: 'timeout' }],
@@ -48,9 +48,78 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   sockets.forEach((ws) => ws.terminate()); await app.close(); await rm(root, { recursive: true, force: true });
+  vi.restoreAllMocks(); vi.unstubAllEnvs();
 });
 
+async function restart(options: Parameters<typeof createGameServer>[0] = {}) {
+  await app.close();
+  app = await createGameServer({ dataDir: join(root, 'data'), autoTick: false, now: () => now, ...options });
+  const address = await app.listen(0); base = `http://127.0.0.1:${address.port}`;
+}
+
 describe('HTTP and WebSocket integration', () => {
+  it('creates a fresh rematch lobby with the original level and budget', async () => {
+    const original = app.rooms.create('hard', true, true), c = await client();
+    await c.send({ t: 'join', code: original.code }); await c.send({ t: 'fillai' });
+    app.rooms.update(now); now += 3000; app.rooms.update(now); original.finish(false, 0);
+    now = original.expiresAt;
+    const response = await post({ code: original.code.toLowerCase() }, '/api/rematch');
+    expect(response.status).toBe(201);
+    const result = await response.json();
+    expect(Object.keys(result)).toEqual(['code']); expect(result.code).not.toBe(original.code);
+    const next = app.rooms.get(result.code)!;
+    expect(next.opts).toMatchObject({ level: 'hard', chatBudget: true, quick: false });
+    expect(next.phase).toBe('lobby'); expect(next.filled()).toBe(0);
+    expect(next.createdAt).toBe(now); expect(next.id).not.toBe(original.id);
+    expect(original.phase).toBe('over');
+  });
+
+  it('validates rematches and applies origin, expiry and room capacity guards', async () => {
+    for (const input of [{}, null, { code: 1 }, { code: '../bad' }, { code: 'ABCD', level: 'easy' }]) {
+      expect((await post(input, '/api/rematch')).status).toBe(400);
+    }
+    expect((await post({ code: 'ZZZZ' }, '/api/rematch')).status).toBe(404);
+    const room = app.rooms.create('easy');
+    expect((await post({ code: room.code }, '/api/rematch', { origin: 'https://evil.example' })).status).toBe(403);
+    vi.spyOn(app.rooms.rooms, 'size', 'get').mockReturnValue(1000);
+    expect((await post({ code: room.code }, '/api/rematch')).status).toBe(503);
+    vi.restoreAllMocks(); now = room.expiresAt;
+    expect((await post({ code: room.code }, '/api/rematch')).status).toBe(404);
+  });
+
+  it('shares the room creation rate limit with rematches', async () => {
+    const { code } = await (await post()).json();
+    for (let i = 1; i < 20; i++) expect((await post({ code }, '/api/rematch')).status).toBe(201);
+    expect((await post({ code }, '/api/rematch')).status).toBe(429);
+    expect((await post()).status).toBe(429);
+  });
+
+  it.each(['countdown', 'playing', 'between', 'over'] as const)('serves rooms and spectator joins after 15 minutes in %s', async (phase) => {
+    const room = app.rooms.create('standard'), host = await client();
+    await host.send({ t: 'join', code: room.code }); await host.send({ t: 'fillai' });
+    app.rooms.update(now); now += 3000; app.rooms.update(now);
+    if (phase === 'over') room.finish(false, 0); else room.phase = phase;
+    now = room.expiresAt;
+    const response = await fetch(base + '/api/rooms/' + room.code);
+    expect(response.status).toBe(200); expect((await response.json()).phase).toBe(phase);
+    const spectator = await client(); await spectator.send({ t: 'join', code: room.code, kind: 'spectator' });
+    expect(spectator.messages.find((m) => m.t === 'joined')?.spectator).toBe(true);
+  });
+
+  it('removes an abandoned quick lobby, closes spectators and never persists a match', async () => {
+    const host = await client(), spectator = await client();
+    await host.send({ t: 'quick', level: 'easy' });
+    const { code } = host.messages.find((m) => m.t === 'joined')!;
+    const room = app.rooms.get(code)!;
+    await spectator.send({ t: 'join', code, kind: 'spectator' });
+    const serverPeer = room.seats[0]!.ws!;
+    const disconnected = once(serverPeer, 'close'); host.ws.close(); await disconnected;
+    const closed = once(spectator.ws, 'close'); now += 30_000; app.rooms.update(now);
+    expect((await closed)[0]).toBe(1000);
+    expect(app.rooms.get(code)).toBeUndefined(); expect(room.round).toBe(0);
+    expect(app.store.records.size).toBe(0);
+  });
+
   it('creates expiring codes and links, and separates quick matches by level', async () => {
     const response = await post({ level: 'hard', chatBudget: true });
     expect(response.status).toBe(201);
@@ -131,6 +200,8 @@ describe('HTTP and WebSocket integration', () => {
       expect((await fetch(base + path)).status).toBe(404);
     }
     const health = await fetch(base + '/health'); expect(health.headers.get('x-content-type-options')).toBe('nosniff');
+    const host = new URL(base).host;
+    expect(health.headers.get('content-security-policy')).toContain(`connect-src 'self' ws://${host} wss://${host};`);
     expect(await health.json()).toEqual({ ok: true });
   });
 
@@ -144,7 +215,67 @@ describe('HTTP and WebSocket integration', () => {
   });
 });
 
+describe('proxy configuration', () => {
+  it.each([false, true])('keys HTTP request limits by the forwarded address only with TRUST_PROXY=%s', async (trust) => {
+    vi.stubEnv('TRUST_PROXY', String(trust)); await restart();
+    const statuses = await Promise.all(Array.from({ length: 120 }, async () => (await fetch(base + '/health', { headers: { 'x-forwarded-for': '192.0.2.1' } })).status));
+    expect(statuses.every((status) => status === 200)).toBe(true);
+    expect((await fetch(base + '/health', { headers: { 'x-forwarded-for': '192.0.2.1' } })).status).toBe(429);
+    expect((await fetch(base + '/health', { headers: { 'x-forwarded-for': '192.0.2.2' } })).status).toBe(trust ? 200 : 429);
+  });
+
+  it.each([false, true])('keys room creation limits by the forwarded address only with TRUST_PROXY=%s', async (trust) => {
+    vi.stubEnv('TRUST_PROXY', String(trust)); await restart();
+    for (let i = 0; i < 20; i++) expect((await post({}, '/api/create', { 'x-forwarded-for': '192.0.2.1' })).status).toBe(201);
+    expect((await post({}, '/api/create', { 'x-forwarded-for': '192.0.2.1' })).status).toBe(429);
+    expect((await post({}, '/api/create', { 'x-forwarded-for': '192.0.2.2' })).status).toBe(trust ? 201 : 429);
+  });
+
+  it.each([false, true])('keys WebSocket limits by the forwarded address only with TRUST_PROXY=%s', async (trust) => {
+    vi.stubEnv('TRUST_PROXY', String(trust)); await restart();
+    for (let i = 0; i < 60; i++) await client({ 'x-forwarded-for': '192.0.2.1' });
+    await expect(client({ 'x-forwarded-for': '192.0.2.1' })).rejects.toThrow('403');
+    if (trust) await expect(client({ 'x-forwarded-for': '192.0.2.2' })).resolves.toBeDefined();
+    else await expect(client({ 'x-forwarded-for': '192.0.2.2' })).rejects.toThrow('403');
+  });
+
+  it.each(['prefix', 'invalid'])('does not allow %s forwarded addresses to bypass limits', async (kind) => {
+    await restart({ trustProxy: true });
+    for (let i = 0; i <= 20; i++) {
+      const forwarded = kind === 'prefix' ? `192.0.2.${i + 1}, 198.51.100.1` : `invalid-${i}`;
+      expect((await post({}, '/api/create', { 'x-forwarded-for': forwarded })).status).toBe(i < 20 ? 201 : 429);
+    }
+  });
+
+  it('uses the configured public host and port for WebSocket CSP sources', async () => {
+    await restart({ publicOrigin: 'https://puck.example:8443' });
+    const response = await fetch(base + '/health');
+    expect(response.headers.get('content-security-policy')).toContain("connect-src 'self' ws://puck.example:8443 wss://puck.example:8443;");
+  });
+});
+
 describe('persistence, exports and leaderboard endpoints', () => {
+  it('prunes settled writes and keeps the leaderboard and replay available after a failed write', async () => {
+    // Inspect the queue as well as behavior to catch retention of settled promises.
+    const pending = (app.store as unknown as { pending: Map<string, Promise<void>> }).pending;
+    app.store.save(record()); expect(pending.size).toBe(1);
+    await app.store.flush(); expect(pending.size).toBe(0);
+    const failed = { ...record(), id: '111111111111' };
+    await mkdir(join(root, 'data', failed.id + '.json.tmp'));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    app.store.save(failed); expect(pending.size).toBe(1);
+    await Promise.all([
+      expect(app.store.get(failed.id)).resolves.toEqual(failed),
+      expect(app.store.flush()).resolves.toBeUndefined(),
+    ]);
+    expect(pending.size).toBe(0); expect(logged).toHaveBeenCalledTimes(1);
+    app.store.save({ ...record(), id: '222222222222' });
+    const response = await fetch(base + '/api/leaderboard');
+    expect(response.status).toBe(200); expect((await response.json()).entries[0].matches).toBe(3);
+    expect((await fetch(base + '/api/replay/' + failed.id)).status).toBe(200);
+    expect(pending.size).toBe(0);
+  });
+
   it('writes seed and input logs atomically, and reloads them on restart without tokens', async () => {
     const saved = record(); app.store.save(saved); await app.store.flush();
     saved.chat[0].text = 'mutated after save';
