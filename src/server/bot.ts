@@ -8,6 +8,7 @@ export interface AiApi {
   say(text: string): void;
 }
 export interface Bot { tick(api: AiApi, now: number): void }
+export type BotFactory = () => Bot;
 
 export function stubBot(rand: () => number = Math.random): Bot {
   let next = 0;

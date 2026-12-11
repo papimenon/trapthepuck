@@ -20,7 +20,10 @@ export interface ChatMsg {
 }
 
 export interface MatchResult { won: boolean; round: number; timeMs: number }
+export interface ParticipantChange { seat: number; name: string; kind: ParticipantKind; round: number; tick: number }
+
 export interface MatchRecord {
+  seed?: number; aborted?: boolean; participants?: ParticipantChange[];
   id: string; code: string; level: Level; quick: boolean; createdAt: number; finishedAt: number;
   seats: { name: string; kind: ParticipantKind }[];
   rounds: RoundLog[]; chat: ChatMsg[]; result: MatchResult; chatBudget: boolean;
