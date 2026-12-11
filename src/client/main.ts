@@ -1,15 +1,17 @@
 import type { Snapshot, Level } from '../sim';
 import { CORNERS } from '../sim';
-import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
+import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, CHAT_BUDGET, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
+import { exportApi, parseBoot, replayPage } from './urls';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
 import * as snd from './audio';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
-const q = new URLSearchParams(location.search);
-const viewText = q.get('view') === 'text';
-const wantKind: 'human' | 'agent' = q.get('kind') === 'agent' ? 'agent' : 'human';
+const boot = parseBoot(location.search);
+const viewText = boot.view === 'text';
+const wantSpectator = boot.kind === 'spectator';
+const wantKind: 'human' | 'agent' = boot.kind === 'agent' ? 'agent' : 'human';
 const auto = !!navigator.webdriver;
 const INTERP_MS = 100;
 
@@ -22,7 +24,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 
 // ---------- state ----------
 const net = new Net();
-let seat = -1, spectator = false, code = '';
+let seat = -1, spectator = false, code = '', joined = false;
 let phase: Phase = 'lobby';
 let level: Level = 'standard';
 let round = 1, rounds = ROUNDS;
@@ -48,8 +50,9 @@ const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; };
 const myName = (): string => { const n = nameEl.value.trim(); localStorage.setItem('ttp-name', n); return n; };
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
-function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantKind): void {
+function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind): void {
   code = c.toUpperCase();
+  joined = false;
   net.open();
   let token: string | undefined;
   try { token = sessionStorage.getItem('ttp-token-' + code) || undefined; } catch { /* storage blocked */ }
@@ -62,11 +65,19 @@ $('host').onclick = async () => {
     connectAndJoin(r.code);
   } catch { lobbyErr('could not host'); }
 };
-$('quick').onclick = () => { net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
+$('quick').onclick = () => { joined = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
 $('join').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c); };
 $('spectate').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, 'spectator'); };
 $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('join').click(); });
 
+/** A join that the server rejected: drop the socket and bring the join controls back. */
+function restoreLobby(msg: string): void {
+  net.close();
+  net.onclose = () => {};
+  overlay(null);
+  $('game').classList.add('hidden'); $('lobby').classList.remove('hidden');
+  lobbyErr(msg);
+}
 function showGame(): void {
   $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
   net.onclose = () => { overlay((o) => { o.append(el('div', 'glyph', '⚡')); const b = el('button', '', '↻'); b.onclick = () => location.reload(); o.append(b); }); };
@@ -91,7 +102,7 @@ function renderWaiting(): void {
     i.seats.forEach((s, k) => { const x = el('span', 'seat' + (s.filled ? ' on' : ''), SEAT_GLYPHS[k]); x.style.color = SEAT_COLORS[k]; seats.append(x); });
     o.append(seats);
     if (!spectator && i.seats.some((s) => !s.filled) && i.host === seat) { const b = el('button', '', 'AI'); b.onclick = () => net.send({ t: 'fillai' }); o.append(b); }
-    const sp = el('a', 'small', 'spectate'); (sp as HTMLAnchorElement).href = `/?code=${i.code}&spectate=1`; o.append(sp);
+    const sp = el('a', 'small', 'spectate'); (sp as HTMLAnchorElement).href = `/?code=${i.code}&kind=spectator`; o.append(sp);
   });
 }
 function renderEnd(): void {
@@ -101,12 +112,12 @@ function renderEnd(): void {
     o.append(el('div', '', m.won ? `${m.round}/${rounds} · ${(m.timeMs / 1000).toFixed(1)}s` : `${rounds}/${rounds}`));
     const row = el('div');
     const link = (t: string, href: string, dl?: boolean): void => { const a = el('a', '', t); a.href = href; if (dl) a.setAttribute('download', ''); else a.target = '_blank'; row.append(a); };
-    link('replay', `/replay/?id=${encodeURIComponent(m.id)}`);
-    link('json', `/api/match/${m.id}/export?format=json`, true);
-    link('md', `/api/match/${m.id}/export?format=md`, true);
-    link('csv', `/api/match/${m.id}/export?format=csv`, true);
+    link('replay', replayPage(m.id));
+    link('json', exportApi(m.id, 'json'), true);
+    link('md', exportApi(m.id, 'md'), true);
+    link('csv', exportApi(m.id, 'csv'), true);
     const share = el('button', '', '⇪');
-    share.onclick = () => { const t = `Trap the Puck · ${m.won ? 'caught in round ' + m.round + ' (' + (m.timeMs / 1000).toFixed(1) + 's)' : 'not this time'} · ${location.origin}/replay/?id=${m.id}`; void navigator.clipboard?.writeText(t).catch(() => {}); share.textContent = '✓'; };
+    share.onclick = () => { const t = `Trap the Puck · ${m.won ? 'caught in round ' + m.round + ' (' + (m.timeMs / 1000).toFixed(1) + 's)' : 'not this time'} · ${location.origin}${replayPage(m.id)}`; void navigator.clipboard?.writeText(t).catch(() => {}); share.textContent = '✓'; };
     row.append(share);
     o.append(row);
     if (!spectator) {
@@ -124,7 +135,7 @@ function renderEnd(): void {
 net.onmsg = (m: ServerMsg): void => {
   switch (m.t) {
     case 'joined':
-      seat = m.spectator ? -1 : m.seat; spectator = m.spectator; code = m.code;
+      joined = true; seat = m.spectator ? -1 : m.seat; spectator = m.spectator; code = m.code;
       try { sessionStorage.setItem('ttp-token-' + m.code, m.token); } catch { /* ignore */ }
       document.body.dataset.seat = String(seat); document.body.dataset.spectator = spectator ? '1' : '0';
       break;
@@ -140,9 +151,13 @@ net.onmsg = (m: ServerMsg): void => {
       break;
     case 'round':
       round = m.round; rounds = m.rounds; level = m.level; phase = 'playing'; buf.length = 0; lastSnap = null;
-      fx.winAt = 0; fx.ghost = fx.ripple = null; overlay(null); break;
+      fx.winAt = 0; fx.ghost = fx.ripple = null;
+      if (myHeld) padB.classList.remove('down');
+      myHeld = false; fx.localHeld = [false, false, false]; // the server starts every round with B released
+      budgetLeft = info?.chatBudget && seat >= 0 ? CHAT_BUDGET : null; updateBudget();
+      overlay(null); break;
     case 'snap': onSnap(m.s, m.typing); break;
-    case 'chat': addChat(m.m); if (m.left !== undefined) { budgetLeft = m.left; updateBudget(); } break;
+    case 'chat': addChat(m.m); if (m.left !== undefined && seat >= 0 && m.m.seat === seat) { budgetLeft = m.left; updateBudget(); } break;
     case 'roundend':
       if (m.result === 'won') { fx.winAt = performance.now(); snd.sSnap(); }
       phase = 'between';
@@ -151,7 +166,7 @@ net.onmsg = (m: ServerMsg): void => {
     case 'matchend':
       phase = 'over'; lastMatch = { id: m.id, won: m.result.won, round: m.result.round, timeMs: m.result.timeMs };
       setTimeout(renderEnd, 900); snd.stopLoops(); break;
-    case 'err': if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
+    case 'err': if (!joined) restoreLobby(m.msg); else if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
     case 'pong': break;
   }
 };
@@ -291,7 +306,7 @@ setInterval(() => {
   padB.dataset.locked = lk ? '1' : '0';
   $('pad-B-label').textContent = lk && lastSnap ? SEAT_GLYPHS[lastSnap.driver] : 'B';
   (padB as HTMLButtonElement).setAttribute('aria-disabled', lk ? 'true' : 'false');
-  const st = { status: status(), level, round, rounds, you: seat, snap: lastSnap };
+  const st = { status: status(), level, round, rounds, you: seat, snap: current(performance.now()) ?? lastSnap }; // same rendered state as the canvas
   const mirror = $('arena-state');
   mirror.textContent = stateText(st);
   mirror.dataset.state = JSON.stringify(stateJson(st));
@@ -299,5 +314,4 @@ setInterval(() => {
 setInterval(() => net.send({ t: 'ping', c: Date.now() }), 15000);
 
 // ---------- boot ----------
-const qc = q.get('code');
-if (qc && /^[A-Za-z]{4}$/.test(qc)) connectAndJoin(qc, q.get('spectate') ? 'spectator' : wantKind);
+if (boot.code) connectAndJoin(boot.code);

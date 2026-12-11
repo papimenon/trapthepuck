@@ -2,6 +2,7 @@
 import { replayRound, snapshot, TICK_HZ } from '../sim';
 import type { Snapshot } from '../sim';
 import { SEAT_COLORS, SEAT_GLYPHS, type MatchRecord } from '../shared/protocol';
+import { replayApi } from './urls';
 import { DrawView, drawArena, newFx, resizeCanvas } from './render';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -47,8 +48,8 @@ function renderChat(): void {
 }
 roundSel.onchange = () => pick(Number(roundSel.value));
 $('rv-speed').onchange = () => { speed = Number(($('rv-speed') as HTMLSelectElement).value); };
-$('rv-play').onclick = () => { if (pos >= frames.length - 1) pos = 0; playing = !playing; $('rv-play').textContent = playing ? '⏸' : '▶'; };
-scrub.oninput = () => { pos = Number(scrub.value); playing = false; $('rv-play').textContent = '▶'; };
+$('rv-play').onclick = () => { if (pos >= frames.length - 1) { pos = 0; renderChat(); } playing = !playing; $('rv-play').textContent = playing ? '⏸' : '▶'; };
+scrub.oninput = () => { pos = Number(scrub.value); playing = false; $('rv-play').textContent = '▶'; renderChat(); };
 $<HTMLInputElement>('rv-file').onchange = async (e) => {
   const f = (e.target as HTMLInputElement).files?.[0]; if (!f) return;
   try { load(JSON.parse(await f.text()) as MatchRecord); } catch { $('rv-title').textContent = '✗'; }
@@ -59,7 +60,7 @@ function frame(now: number): void {
   if (playing && frames.length) {
     pos = Math.min(frames.length - 1, pos + (dt / 1000) * TICK_HZ * speed);
     scrub.value = String(Math.floor(pos));
-    if (pos >= frames.length - 1) { playing = false; $('rv-play').textContent = '▶'; }
+    if (pos >= frames.length - 1) { playing = false; $('rv-play').textContent = '▶'; renderChat(); }
   }
   const i = Math.floor(pos);
   const s = frames[i];
@@ -81,4 +82,4 @@ function frame(now: number): void {
 requestAnimationFrame(frame);
 
 const id = new URLSearchParams(location.search).get('id');
-if (id) fetch(`/api/match/${encodeURIComponent(id)}`).then((r) => r.json()).then((r) => load(r as MatchRecord)).catch(() => { $('rv-title').textContent = '✗'; });
+if (id) fetch(replayApi(id)).then((r) => r.json()).then((r) => load(r as MatchRecord)).catch(() => { $('rv-title').textContent = '✗'; });

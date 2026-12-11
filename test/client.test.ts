@@ -19,3 +19,23 @@ describe('client interpolation', () => {
     expect(interpSnap(a, b, 0.25).puck).toEqual(a.puck);
   });
 });
+
+import { exportApi, parseBoot, replayApi, replayPage } from '../src/client/urls';
+
+describe('client URLs', () => {
+  it('uses the server routes for replay and export', () => {
+    expect(replayApi('ab12')).toBe('/api/replay/ab12');
+    expect(exportApi('ab12', 'md')).toBe('/api/export/ab12?format=md');
+    expect(exportApi('ab12', 'csv')).toBe('/api/export/ab12?format=csv');
+    expect(exportApi('ab12', 'json')).toBe('/api/export/ab12?format=json');
+    expect(replayPage('ab12')).toBe('/replay/?id=ab12');
+  });
+  it('?kind=spectator joins as a spectator, never a seat', () => {
+    expect(parseBoot('?kind=spectator&code=ABCD')).toMatchObject({ code: 'ABCD', kind: 'spectator' });
+    expect(parseBoot('?code=ABCD&spectate=1').kind).toBe('spectator');
+    expect(parseBoot('?kind=agent&code=ABCD').kind).toBe('agent');
+    expect(parseBoot('?code=ABCD').kind).toBe('human');
+    expect(parseBoot('?code=abc').code).toBeNull();
+    expect(parseBoot('?view=text').view).toBe('text');
+  });
+});

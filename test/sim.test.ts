@@ -59,8 +59,16 @@ describe('rope behaviour', () => {
     const s = createSim({ seed: 3, level: 'standard' });
     s.links[0].L = 500; // lots of slack
     stepSim(s, [ev(0, 'Bd')]);
-    run(s, 59 + TAP_TICKS - 1);
-    expect(500 - s.links[0].L).toBeCloseTo((40 * (59)) / 60, 3);
+    run(s, 59);
+    expect(500 - s.links[0].L).toBeCloseTo(40, 3); // a 1 s hold is 40u: the first 9 ticks are applied retroactively
+  });
+  it('a hold shorter than the tap threshold is only a 3u nudge', () => {
+    const s = createSim({ seed: 3, level: 'standard' });
+    s.links[0].L = 500;
+    stepSim(s, [ev(0, 'Bd')]);
+    run(s, 3);
+    stepSim(s, [ev(0, 'Bu')]);
+    expect(500 - s.links[0].L).toBeCloseTo(3, 6);
   });
 });
 
@@ -192,9 +200,9 @@ describe('strain undo', () => {
       const s = createSim({ seed: 8, level: 'easy' });
       setup(s, { x: 0, y: 0 }, ['rope', 'rope', 'rope'], [0.5, 0.35, 0.35]);
       s.tick = 600 + t; // tick%3 decides who is undone first
+      for (const i of [1, 2]) { s.bHeld[i] = true; s.bSince[i] = s.tick - 1000; } // already past the tap threshold
       const L = s.links.map((l) => l.L);
-      stepSim(s, [ev(1, 'Bd'), ev(2, 'Bd')]);
-      run(s, TAP_TICKS); // first tick of continuous change
+      run(s, 1); // one ordinary continuous tick
       const changed = [1, 2].filter((i) => s.links[i].L < L[i] - 1e-9);
       applied.add(changed.join(','));
     }
@@ -369,5 +377,68 @@ describe('determinism and replay', () => {
   });
   it('different seeds give different pucks', () => {
     expect(createSim({ seed: 1, level: 'easy' }).puck).not.toEqual(createSim({ seed: 2, level: 'easy' }).puck);
+  });
+});
+
+describe('A and bar limits near corners', () => {
+  it('bars keep contact when pinned near a corner (distance beyond MAX_L)', () => {
+    const s = createSim({ seed: 5, level: 'easy' });
+    // P2 and P3 are bars at the centroid; seat 1 reels P1 in to the 40 floor.
+    const base = dist(s.trap, CORNERS[0]);
+    s.links[1].mode = 'bar'; s.links[1].L = dist(s.trap, CORNERS[1]);
+    s.links[2].mode = 'bar'; s.links[2].L = dist(s.trap, CORNERS[2]);
+    s.links[0].L = base;
+    s.bHeld[0] = true; s.bSince[0] = -1000;
+    for (let i = 0; i < 60 * 20; i++) stepSim(s, []);
+    for (const i of [1, 2]) {
+      const d = dist(s.trap, CORNERS[i]);
+      expect(snapshot(s).links[i].contact).toBe(true);
+      expect(Math.abs(d - s.links[i].L)).toBeLessThanOrEqual(0.05);
+    }
+  });
+  it('A toggles at any distance, including beyond MAX_L or inside MIN_L, and never moves the trap', () => {
+    const s = createSim({ seed: 5, level: 'easy' });
+    for (const pos of [{ x: 0, y: -CORNERS[0].y * 0.99 + 0 }, { x: 0, y: CORNERS[0].y + 36 }]) {
+      s.trap = { ...pos };
+      const before = { ...s.trap };
+      for (let i = 0; i < 3; i++) {
+        const mode = s.links[i].mode;
+        stepSim(s, [ev(i, 'A')]);
+        expect(s.links[i].mode).not.toBe(mode);
+        expect(s.links[i].L).toBeCloseTo(dist(s.trap, CORNERS[i]), 9);
+      }
+      expect(s.trap).toEqual(before);
+    }
+  });
+  it('B never yanks a link that A left outside [40, 560]', () => {
+    const s = createSim({ seed: 5, level: 'easy' });
+    s.trap = { x: 0, y: CORNERS[0].y + 36 }; // 36u from P1
+    stepSim(s, [ev(0, 'A')]); // bar, L = 36
+    const L0 = s.links[0].L;
+    expect(L0).toBeLessThan(40);
+    run(s, 1, [ev(0, 'Bd')]);
+    run(s, 30);
+    expect(s.links[0].L).toBeGreaterThanOrEqual(L0 - 1e-9);
+  });
+});
+
+describe('B transitions are sequential within a tick', () => {
+  it('(Bu, Bd, Bu) in one tick ends released and frees the lock', () => {
+    const s = createSim({ seed: 2, level: 'standard' });
+    stepSim(s, [ev(0, 'Bd')]);
+    expect(s.driver).toBe(0);
+    stepSim(s, [ev(0, 'Bu'), ev(0, 'Bd'), ev(0, 'Bu')]);
+    expect(s.bHeld[0]).toBe(false);
+    expect(s.driver).toBe(-1);
+    stepSim(s, [ev(1, 'Bd')]);
+    expect(s.driver).toBe(1);
+  });
+  it('(Bd, Bu) from released is a tap nudge for the free-lock seat', () => {
+    const s = createSim({ seed: 2, level: 'standard' });
+    s.links[0].L = 500;
+    stepSim(s, [ev(0, 'Bd'), ev(0, 'Bu')]);
+    expect(s.bHeld[0]).toBe(false);
+    expect(s.driver).toBe(-1);
+    expect(500 - s.links[0].L).toBeCloseTo(3, 6);
   });
 });
