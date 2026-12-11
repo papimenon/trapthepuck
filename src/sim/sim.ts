@@ -32,6 +32,7 @@ export interface Link { mode: LinkMode; L: number; strainUntil: number; blockers
 export interface SimState {
   seed: number;
   level: Level;
+  roundTicks: number;
   tick: number;
   rng: number;
   trap: Vec;
@@ -82,10 +83,10 @@ export function samplePuck(s: SimState): Vec {
   return best;
 }
 
-export function createSim(opts: { seed: number; level: Level }): SimState {
+export function createSim(opts: { seed: number; level: Level; roundTicks?: number }): SimState {
   const trap = { x: 0, y: 0 };
   const s: SimState = {
-    seed: opts.seed >>> 0, level: opts.level, tick: 0, rng: opts.seed >>> 0,
+    seed: opts.seed >>> 0, level: opts.level, roundTicks: opts.roundTicks ?? ROUND_TICKS, tick: 0, rng: opts.seed >>> 0,
     trap, puck: { x: 0, y: 0 },
     links: CORNERS.map((c) => ({ mode: 'rope' as LinkMode, L: dist(trap, c) + START_SLACK, strainUntil: -1, blockers: [] })),
     bHeld: [false, false, false], bSince: [-1, -1, -1], driver: -1, lastDrove: [-1, -1, -1],
@@ -218,7 +219,7 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
     s.puck = samplePuck(s);
     s.jumpAt = s.tick + JUMP_TICKS;
   }
-  if (s.tick >= ROUND_TICKS) { s.status = 'timeout'; s.endTick = s.tick; }
+  if (s.tick >= s.roundTicks) { s.status = 'timeout'; s.endTick = s.tick; }
 }
 
 export function snapshot(s: SimState): Snapshot {
@@ -234,19 +235,19 @@ export function snapshot(s: SimState): Snapshot {
     }),
     driver: s.driver, held: s.bHeld.slice(), ageA: s.lastA.map(ms), ageB: s.lastB.map(ms),
     capture: s.capture / TICK_HZ,
-    clockMs: Math.max(0, Math.round(((ROUND_TICKS - s.tick) * 1000) / TICK_HZ)),
+    clockMs: Math.max(0, Math.round(((s.roundTicks - s.tick) * 1000) / TICK_HZ)),
     jumpInMs: s.level === 'hard' && s.jumpAt >= 0 ? Math.max(0, Math.round(((s.jumpAt - s.tick) * 1000) / TICK_HZ)) : -1,
   };
 }
 
 export interface RoundLog {
-  round: number; seed: number; level: Level; events: InputEvent[]; ticks: number;
+  round: number; seed: number; level: Level; roundTicks?: number; events: InputEvent[]; ticks: number;
   result: 'won' | 'timeout' | 'aborted';
 }
 
 /** Re-simulate a round from seed + inputs. `onTick` is called after every step (and once at tick 0). */
 export function replayRound(log: RoundLog, onTick?: (s: SimState) => void): SimState {
-  const s = createSim({ seed: log.seed, level: log.level });
+  const s = createSim({ seed: log.seed, level: log.level, roundTicks: log.roundTicks });
   onTick?.(s);
   let idx = 0;
   const ev = log.events;
