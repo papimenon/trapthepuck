@@ -11,7 +11,9 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "metrics": "tsx scripts/metrics.ts",
-    "smoke": "tsx scripts/smoke.ts"
+    "smoke": "tsx scripts/smoke.ts",
+    "build:client": "node scripts/build-client.mjs",
+    "mock": "tsx scripts/mock-server.ts"
   },
   "dependencies": {
     "ws": "^8.23.2"

@@ -143,10 +143,10 @@ function drawPuck(ctx: CanvasRenderingContext2D, s: Snapshot, v: DrawView, now: 
   puckDot(ctx, s.puck.x, s.puck.y, k);
   if (fx.ripple) {
     const f = (now - fx.ripple.t) / 700;
-    if (f < 1) {
+    if (f >= 0 && f < 1) {
       ctx.strokeStyle = '#FF3B3B'; ctx.globalAlpha = 1 - f; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(fx.ripple.x, fx.ripple.y, PUCK_R + f * 60, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
-    } else fx.ripple = null;
+    } else if (f >= 1) fx.ripple = null;
   }
 }
 function puckDot(ctx: CanvasRenderingContext2D, x: number, y: number, k: number): void {
