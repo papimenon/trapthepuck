@@ -4,25 +4,38 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>Trap the Puck</title>
+<meta name="description" content="Trap the Puck: a three-player co-op browser game. Work together to corral the puck.">
+<meta name="theme-color" content="#0a0c10">
+<meta property="og:title" content="Trap the Puck">
+<meta property="og:description" content="Three players, one puck. Work together to trap it.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="/logo.svg">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div id="lobby" class="screen">
-  <div class="card">
-    <h1>Trap the Puck</h1>
-    <input id="name" placeholder="name" maxlength="16" autocomplete="off">
-    <div class="row">
-      <select id="level"><option value="easy">easy</option><option value="standard" selected>standard</option><option value="hard">hard</option></select>
-      <label class="chk"><input type="checkbox" id="budget"> chat budget</label>
+  <div class="lobby-wrap">
+    <header class="topbar"><h1 class="brand"><img src="/logo.svg" alt="Trap the Puck" width="410" height="56"></h1></header>
+    <p class="tagline">Three players, one puck. Work together.</p>
+    <div class="card">
+      <h2>Your name</h2>
+      <input id="name" placeholder="name" aria-label="name" maxlength="16" autocomplete="off">
+      <h2>New match</h2>
+      <div class="row">
+        <select id="level" aria-label="level"><option value="easy">easy</option><option value="standard" selected>standard</option><option value="hard">hard</option></select>
+        <label class="chk"><input type="checkbox" id="budget"> chat budget</label>
+      </div>
+      <div class="row"><button id="host" class="primary">Host</button><button id="quick">Quick match</button></div>
+      <h2>Join with a code</h2>
+      <div class="row"><input id="code" placeholder="CODE" aria-label="match code" maxlength="4" autocomplete="off"><button id="join">Join</button><button id="spectate">Spectate</button></div>
+      <div id="lobby-err" class="err" role="alert"></div>
     </div>
-    <div class="row"><button id="host" class="primary">Host</button><button id="quick">Quick match</button></div>
-    <div class="row"><input id="code" placeholder="CODE" maxlength="4" autocomplete="off"><button id="join">Join</button><button id="spectate">Spectate</button></div>
-    <div id="lobby-err" class="err"></div>
   </div>
 </div>
 
 <div id="game" class="screen hidden">
-  <div id="hud"><span id="rounds"></span><span id="clock">--:--</span><span id="badge"></span><button id="mute" title="sound">♪</button></div>
+  <div id="hud"><span id="rounds"></span><span id="clock">--:--</span><span id="badge"></span><button id="mute" title="sound" aria-label="sound">♪</button></div>
   <div id="main">
     <div id="arena-wrap">
       <canvas id="arena"></canvas>
@@ -33,7 +46,7 @@
       <div id="chat-log" aria-live="polite"></div>
       <div id="chat-typing"></div>
       <div id="chat-hint">Work together.</div>
-      <div id="chat-foot"><input id="chat-input" maxlength="280" autocomplete="off" placeholder="say something" enterkeyhint="send"><span id="budget-left"></span></div>
+      <div id="chat-foot"><input id="chat-input" maxlength="280" autocomplete="off" placeholder="say something" aria-label="chat message" enterkeyhint="send"><span id="budget-left"></span></div>
     </aside>
     <div id="pads">
       <button id="pad-A" class="pad" aria-label="A">A</button>
