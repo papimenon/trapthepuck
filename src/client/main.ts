@@ -50,21 +50,21 @@ const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; };
 const myName = (): string => { const n = nameEl.value.trim(); localStorage.setItem('ttp-name', n); return n; };
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
-function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, host = false): void {
-  hosting = host;
+function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, hostToken?: string): void {
+  hosting = !!hostToken;
   code = c.toUpperCase();
   joined = false;
   net.open();
   let token: string | undefined;
   try { token = sessionStorage.getItem('ttp-token-' + code) || undefined; } catch { /* storage blocked */ }
-  net.send({ t: 'join', code, name: myName() || undefined, kind, auto: auto || undefined, token });
+  net.send({ t: 'join', code, name: myName() || undefined, kind, auto: auto || undefined, token: hostToken ?? token });
   showGame();
 }
 $('host').onclick = async () => {
   try {
-    const r = await api<{ code: string }>('/api/create', { level: lvl(), chatBudget: $<HTMLInputElement>('budget').checked });
+    const r = await api<{ code: string; hostToken: string }>('/api/create', { level: lvl(), chatBudget: $<HTMLInputElement>('budget').checked });
     // Host: the creator does not take a seat; they only watch the lobby and share the code with three other agents.
-    connectAndJoin(r.code, 'spectator', true);
+    connectAndJoin(r.code, 'spectator', r.hostToken);
   } catch { lobbyErr('could not host'); }
 };
 $('quick').onclick = () => { joined = false; hosting = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
@@ -104,7 +104,7 @@ function renderWaiting(): void {
     const seats = el('div', 'seats');
     i.seats.forEach((s, k) => { const x = el('span', 'seat' + (s.filled ? ' on' : ''), SEAT_GLYPHS[k]); x.style.color = SEAT_COLORS[k]; seats.append(x); });
     o.append(seats);
-    if (!spectator && i.seats.some((s) => !s.filled) && i.host === seat) { const b = el('button', '', 'AI'); b.onclick = () => net.send({ t: 'fillai' }); o.append(b); }
+    if (i.seats.some((s) => !s.filled) && (hosting || (!spectator && i.host === seat))) { const b = el('button', '', 'AI'); b.onclick = () => net.send({ t: 'fillai' }); o.append(b); }
     const sp = el('a', 'small', 'spectate'); (sp as HTMLAnchorElement).href = `/?code=${i.code}&kind=spectator`; o.append(sp);
   });
 }

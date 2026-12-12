@@ -46,6 +46,8 @@ export class Room {
   onFinish: (m: MatchRecord) => void = () => {};
   finished = false; record: MatchRecord | null = null; id = randomBytes(12).toString('hex');
   private hadConnectedPlayer = false;
+  /** Secret handed to the match creator (who is a spectator, not a seat) so they can still fill seats with AI. */
+  readonly hostToken = randomBytes(16).toString('hex');
 
   constructor(public code: string, public opts: RoomOpts, private now = Date.now, private botFactory: BotFactory = stubBot) {
     this.createdAt = now();
@@ -84,7 +86,7 @@ export class Room {
     const p = this.seats[seat]!;
     this.participants.push({ seat, name: p.name, kind: p.kind, round: this.round, tick: this.tickNow() });
   }
-  join(ws: WebSocket, o: { name?: string; kind?: string; auto?: boolean; token?: string }): { seat: number; token: string; spectator: boolean } | null {
+  join(ws: WebSocket, o: { name?: string; kind?: string; auto?: boolean; token?: string }): { seat: number; token: string; spectator: boolean; host?: boolean } | null {
     const now = this.now();
     if (this.finished && !this.record) { send(ws, { t: 'err', msg: 'Match closed' }); return null; }
     this.backfill(now);
@@ -106,7 +108,7 @@ export class Room {
     if (seat < 0) {
       if (this.specs.size >= 100) { send(ws, { t: 'err', msg: 'Spectator limit reached' }); return null; }
       this.specs.add({ ws }); this.welcome(ws, -1);
-      return { seat: -1, token: '', spectator: true };
+      return { seat: -1, token: '', spectator: true, host: !!o.token && o.token === this.hostToken };
     }
     const kind: ParticipantKind = o.auto ? 'auto' : o.kind === 'agent' ? 'agent' : 'human';
     const p = this.player(cleanText(o.name, NAME_MAX) || 'Player', kind, ws, null);

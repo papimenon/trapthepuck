@@ -13,16 +13,16 @@ export function exportMarkdown(record: MatchRecord): string {
     '# Match ' + record.id, '',
     `Level: ${record.level}. Result: ${record.aborted ? 'aborted' : record.result.won ? 'won' : 'lost'}. Round: ${record.result.round}. Time: ${record.result.timeMs} ms.`,
     `Match seed: ${record.seed ?? 'see round seeds'}.`, '', '## Participants', '',
-    ...record.seats.map((s, i) => `- P${i + 1}: ${md(s.name)} (${s.kind})`), '',
+    ...record.seats.map((s, i) => `- Player${i + 1}: ${md(s.name)} (${s.kind})`), '',
   ];
   if (record.participants?.length) {
     lines.push('### Seat history', '', '| Round | Tick | Seat | Name | Kind |', '| --- | --- | --- | --- | --- |',
-      ...record.participants.map((p) => `| ${p.round} | ${p.tick} | P${p.seat + 1} | ${md(p.name)} | ${p.kind} |`), '');
+      ...record.participants.map((p) => `| ${p.round} | ${p.tick} | Player${p.seat + 1} | ${md(p.name)} | ${p.kind} |`), '');
   }
   for (const round of record.rounds) {
     lines.push(`## Round ${round.round}`, '', `Seed: ${round.seed}. Ticks: ${round.ticks}/${round.roundTicks ?? 10800}. Result: ${round.result}.`, '',
       '| Tick | Seat | Input |', '| --- | --- | --- |',
-      ...round.events.map((e) => `| ${e.tick} | P${e.seat + 1} | ${e.kind} |`), '');
+      ...round.events.map((e) => `| ${e.tick} | Player${e.seat + 1} | ${e.kind} |`), '');
   }
   lines.push('## Chat', '', '| Round | Tick | Seat | Name | Text |', '| --- | --- | --- | --- | --- |',
     ...record.chat.map((c) => `| ${c.round} | ${c.tick} | ${c.system ? 'system' : `Player${c.seat + 1}`} | ${md(c.name)} | ${md(c.text)} |`), '');
