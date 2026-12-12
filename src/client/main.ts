@@ -1,6 +1,6 @@
 import type { Snapshot, Level } from '../sim';
 import { CORNERS } from '../sim';
-import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, CHAT_BUDGET, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
+import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
 import { exportApi, parseBoot, replayPage } from './urls';
@@ -27,7 +27,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 // ---------- state ----------
 const net = new Net();
 let joinArgs: { code: string; kind: 'human' | 'agent' | 'spectator'; token?: string } | null = null;
-let lastChatId = 0, lastRound = 0, tabChecked = false;
+let lastChatId = 0, tabChecked = false;
 const inputTimes: number[] = [];
 const INPUT_PACE = 15; // client cap per second, well under the server's 20 inputs/s gameplay cap and 60 msg/s transport cap
 const store = (): Storage | null => { try { return sessionStorage; } catch { return null; } };
@@ -37,7 +37,6 @@ let level: Level = 'standard';
 let round = 1, rounds = ROUNDS;
 let info: LobbyInfo | null = null;
 let typing = [false, false, false];
-let budgetLeft: number | null = null;
 let countdown = 0;
 let lastSnap: Snapshot | null = null;
 const buf: { s: Snapshot; at: number }[] = [];
@@ -76,7 +75,7 @@ function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantS
 }
 $('host').onclick = async () => {
   try {
-    const r = await api<{ code: string; hostToken: string }>('/api/create', { level: lvl(), chatBudget: $<HTMLInputElement>('budget').checked });
+    const r = await api<{ code: string; hostToken: string }>('/api/create', { level: lvl() });
     // Host: the creator does not take a seat; they only watch the lobby and share the code with three other agents.
     connectAndJoin(r.code, 'spectator', r.hostToken);
   } catch { lobbyErr('could not host'); }
@@ -194,17 +193,15 @@ net.onmsg = (m: ServerMsg): void => {
       if (m.n <= 0) overlay(null);
       break;
     case 'round': {
-      const fresh = m.round !== lastRound; lastRound = m.round;
       round = m.round; rounds = m.rounds; level = m.level; phase = 'playing'; buf.length = 0; lastSnap = null;
       fx.winAt = 0; fx.ghost = fx.ripple = null;
       if (myHeld) padB.classList.remove('down');
       myHeld = false; fx.localHeld = [false, false, false]; // the server starts every round with B released
-      if (fresh) { budgetLeft = info?.chatBudget && seat >= 0 ? CHAT_BUDGET : null; updateBudget(); } // a reconnect re-sends the same round: keep the displayed budget
       overlay(null); break; }
     case 'snap': onSnap(m.s, m.typing); break;
     case 'chat':
       if (m.m.id > 0) { if (m.m.id <= lastChatId) break; lastChatId = m.m.id; } // reconnect replays history
-      addChat(m.m); if (m.left !== undefined && seat >= 0 && m.m.seat === seat) { budgetLeft = m.left; updateBudget(); } break;
+      addChat(m.m); break;
     case 'roundend':
       if (m.result === 'won') { fx.winAt = performance.now(); snd.sSnap(); }
       phase = 'between';
@@ -263,7 +260,6 @@ function kindTag(k: ParticipantKind): HTMLElement | null {
   const t = k === 'agent' ? 'agent' : k === 'auto' ? 'auto' : k === 'ai' ? 'AI' : '';
   return t ? el('span', 'tag', t) : null;
 }
-function updateBudget(): void { $('budget-left').textContent = budgetLeft === null ? '' : String(budgetLeft); }
 const chatInput = $<HTMLInputElement>('chat-input');
 let typingOn = false, typingTimer = 0;
 const setTyping = (on: boolean): void => { if (on !== typingOn) { typingOn = on; net.send({ t: 'typing', on }); } };
