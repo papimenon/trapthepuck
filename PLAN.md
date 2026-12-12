@@ -12,7 +12,6 @@
 - Strain: pressing link shakes 2px, blocking links glow #FF8A3D 300ms.
 - Win: puck wholly inside ring (center dist <= 6u) held 1.0s; ring fills clockwise; slipping out resets; on fill ring flashes #3DDC84 and team wins match. 3-minute clock per round; up to 3 rounds; each round new puck, links reset to rope w/ 20 slack, trap to centre; 3 timeouts lose. Chat carries over.
 - Levels: Easy (everyone simultaneously, puck still), Standard (drive lock, puck still), Hard (drive lock + puck jumps to new random point >=100u from trap every 30s; timer starts with round, restarts after jump; jump waits during a capture hold; puck pulses faster last 3s; text mirror adds "jumping soon").
-- Host option: chat budget 12 msgs/player/round with counter.
 
 ## Match flow
 - Host creates match -> 4-letter code + invite link, valid 15 min. Seats fill in join order. Quick match per level; seat empty after 30s -> house AI. Seat left empty by a leaver for 10s -> house AI. Spectator link. Start when 3 seats filled, 3-2-1 countdown.
