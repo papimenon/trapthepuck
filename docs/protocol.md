@@ -33,7 +33,7 @@ Subsequent messages:
 - `{ t: "fillai" }`: lobby only; allowed for the lobby's first seated player, or for the creator who joined as a spectator with `token` = the `hostToken` returned by `POST /api/matches`; fill remaining seats immediately (a no-op until at least one connected player has a seat, so a match is never all bots).
 - `{ t: "ping", c?: number }`: `pong` echoes c.
 
-Spectators receive broadcasts but cannot input, chat, type or fill seats. Messages from an obsolete connection have no authority. General socket traffic is additionally bounded at 60 messages per second.
+Spectators receive broadcasts but cannot input, chat or type. They cannot fill seats either, with one exception: the match creator who joins with `kind: "spectator"` and `token` equal to the private `hostToken` from `POST /api/matches` may send `fillai` during the lobby (the token is never included in lobby info, broadcasts or records, is valid only for its own room, and a seat token is not accepted as one). Messages from an obsolete connection have no authority. General socket traffic is additionally bounded at 60 messages per second.
 
 ## Lifecycle and persistence
 
@@ -71,7 +71,7 @@ Guided by CodeGuard: api-web-services, client-side-web-security, file-handling-a
 - **Location:** `src/server/room.ts` membership and `src/server/index.ts` message dispatch.
 - **Severity:** Medium.
 - **Status:** Remediated.
-- **Action:** A valid private token replaces the old connection; every player action verifies current socket ownership. Spectators and non-host fills are rejected. Tokens never enter public records.
+- **Action:** A valid private token replaces the old connection; every player action verifies current socket ownership. Spectators (other than the creator holding the `hostToken`) and non-host fills are rejected. Tokens never enter public records.
 - **Residual risk:** Reconnect tokens remain bearer credentials; clients must keep them private and deployment must use TLS.
 
 **Untrusted network input, rendered exports and static paths**

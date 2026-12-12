@@ -162,6 +162,26 @@ describe('HTTP and WebSocket integration', () => {
     expect(host.messages.some((x) => x.t === 'err')).toBe(false);
   });
 
+  it('keeps hostToken private, per-room, distinct from seat tokens, and lobby-only', async () => {
+    const a = await (await post()).json(), b = await (await post()).json();
+    expect(JSON.stringify(await (await fetch(base + '/api/rooms/' + a.code)).json())).not.toContain(a.hostToken);
+    const watcher = await client(); await watcher.send({ t: 'join', code: a.code, kind: 'spectator' });
+    const player = await client(); await player.send({ t: 'join', code: a.code, kind: 'agent' });
+    const seatToken = player.messages.find((m) => m.t === 'joined')!.token as string;
+    expect(JSON.stringify([...watcher.messages, ...player.messages])).not.toContain(a.hostToken);
+    // room B's hostToken is not authority in room A; neither is a seat token
+    for (const token of [b.hostToken, seatToken]) {
+      const c = await client(); await c.send({ t: 'join', code: a.code, kind: 'spectator', token });
+      await c.send({ t: 'fillai' }); expect(c.messages.at(-1)).toEqual({ t: 'err', msg: 'Player seat required' });
+    }
+    expect(app.rooms.get(a.code)?.filled()).toBe(1);
+    // after the lobby phase the genuine hostToken is rejected too
+    const host = await client(); await host.send({ t: 'join', code: a.code, kind: 'spectator', token: a.hostToken });
+    app.rooms.get(a.code)!.phase = 'playing';
+    await host.send({ t: 'fillai' }); expect(host.messages.at(-1)).toEqual({ t: 'err', msg: 'Lobby host required' });
+    expect(app.rooms.get(a.code)?.filled()).toBe(1);
+  });
+
   it('enforces host-only fills and read-only spectators over the socket', async () => {
     const { code } = await (await post()).json();
     const host = await client(), spectator = await client();

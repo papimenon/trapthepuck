@@ -96,6 +96,14 @@ try {
   await bob.fill('#chat-input', '');
   await send(bob, 'still here mid-round');
   await host.waitForFunction(() => document.querySelector('#chat-log').innerText.includes('mid-round'));
+  // mobile Host/spectator: the expanded drawer scrolls and fits the viewport with a long chat history
+  // server allows one chat per player per second, so three players send 17 each in parallel
+  await Promise.all([host, bob, solo].map(async (p, k) => { for (let i = 0; i < 17; i++) { await send(p, `bulk ${k}-${i} with some padding text so that this line wraps on a phone`); await p.waitForTimeout(1100); } }));
+  const mspec = await open({ width: 390, height: 844 }, 'MSpec'); await mspec.fill('#code', code); await mspec.click('#spectate');
+  await mspec.waitForFunction(() => document.querySelectorAll('#chat-log .m').length >= 40);
+  await mspec.tap('#chat'); await mspec.waitForFunction(() => document.body.classList.contains('chat-open'));
+  const sc = await mspec.evaluate(() => { const l = document.querySelector('#chat-log'), c = document.querySelector('#chat').getBoundingClientRect(); return { sh: l.scrollHeight, ch: l.clientHeight, top: c.top, bottom: c.bottom, vh: innerHeight }; });
+  assert.ok(sc.sh > sc.ch && sc.top >= 0 && sc.bottom <= sc.vh + 1, `mobile spectator chat scrolls inside the viewport: ${JSON.stringify(sc)}`);
   console.log('e2e chat OK');
 } catch (e) { await fail(e); }
 await browser.close(); srv.kill();
