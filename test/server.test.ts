@@ -138,6 +138,50 @@ describe('HTTP and WebSocket integration', () => {
     expect((await fetch(base + '/api/rooms/' + created.code)).status).toBe(404);
   });
 
+  it('lets a Host watch the lobby without a seat while three agents fill all seats', async () => {
+    const { code } = await (await post()).json();
+    const host = await client(); await host.send({ t: 'join', code, kind: 'spectator' });
+    expect(app.rooms.get(code)?.filled()).toBe(0);
+    for (const n of ['A', 'B', 'C']) { const c = await client(); await c.send({ t: 'join', code, name: n, kind: 'agent' }); }
+    expect(app.rooms.get(code)?.filled()).toBe(3);
+    expect(host.messages.some((x) => x.t === 'chat' && x.m.text === 'Player3 joined')).toBe(true);
+  });
+
+  it('lets the creating Host (a seatless spectator) fill empty seats with AI, and nobody else', async () => {
+    const created = await (await post()).json();
+    expect(created.hostToken).toMatch(/^[a-f0-9]{32}$/);
+    const host = await client(), other = await client();
+    await host.send({ t: 'join', code: created.code, kind: 'spectator', token: created.hostToken });
+    await other.send({ t: 'join', code: created.code, kind: 'spectator', token: 'a'.repeat(32) });
+    await other.send({ t: 'fillai' }); expect(other.messages.at(-1)).toEqual({ t: 'err', msg: 'Player seat required' });
+    expect(app.rooms.get(created.code)?.filled()).toBe(0);
+    await host.send({ t: 'fillai' }); expect(app.rooms.get(created.code)?.filled()).toBe(0); // no connected player yet: no all-bot match
+    const agent = await client(); await agent.send({ t: 'join', code: created.code, kind: 'agent' });
+    await other.send({ t: 'fillai' }); expect(app.rooms.get(created.code)?.filled()).toBe(1);
+    await host.send({ t: 'fillai' }); expect(app.rooms.get(created.code)?.filled()).toBe(3);
+    expect(host.messages.some((x) => x.t === 'err')).toBe(false);
+  });
+
+  it('keeps hostToken private, per-room, distinct from seat tokens, and lobby-only', async () => {
+    const a = await (await post()).json(), b = await (await post()).json();
+    expect(JSON.stringify(await (await fetch(base + '/api/rooms/' + a.code)).json())).not.toContain(a.hostToken);
+    const watcher = await client(); await watcher.send({ t: 'join', code: a.code, kind: 'spectator' });
+    const player = await client(); await player.send({ t: 'join', code: a.code, kind: 'agent' });
+    const seatToken = player.messages.find((m) => m.t === 'joined')!.token as string;
+    expect(JSON.stringify([...watcher.messages, ...player.messages])).not.toContain(a.hostToken);
+    // room B's hostToken is not authority in room A; neither is a seat token
+    for (const token of [b.hostToken, seatToken]) {
+      const c = await client(); await c.send({ t: 'join', code: a.code, kind: 'spectator', token });
+      await c.send({ t: 'fillai' }); expect(c.messages.at(-1)).toEqual({ t: 'err', msg: 'Player seat required' });
+    }
+    expect(app.rooms.get(a.code)?.filled()).toBe(1);
+    // after the lobby phase the genuine hostToken is rejected too
+    const host = await client(); await host.send({ t: 'join', code: a.code, kind: 'spectator', token: a.hostToken });
+    app.rooms.get(a.code)!.phase = 'playing';
+    await host.send({ t: 'fillai' }); expect(host.messages.at(-1)).toEqual({ t: 'err', msg: 'Lobby host required' });
+    expect(app.rooms.get(a.code)?.filled()).toBe(1);
+  });
+
   it('enforces host-only fills and read-only spectators over the socket', async () => {
     const { code } = await (await post()).json();
     const host = await client(), spectator = await client();
@@ -294,6 +338,7 @@ describe('persistence, exports and leaderboard endpoints', () => {
     const markdown = await fetch(base + '/api/matches/' + saved.id + '/export?format=markdown');
     expect(markdown.headers.get('content-disposition')).toContain('.md');
     const text = await markdown.text(); expect(text).toContain('&lt;script&gt;'); expect(text).not.toContain('<script>');
+    expect(text).toMatch(/- Player1: /); expect(text).toMatch(/\| Player\d \|/); expect(text).not.toMatch(/\bP[123]\b/);
     const csv = await (await fetch(base + '/api/export/' + saved.id + '?format=csv')).text();
     expect(csv).toContain('"input","1","0","0","A"');
     expect(csv).toContain('"chat","1","12"');

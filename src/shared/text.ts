@@ -6,7 +6,7 @@ export interface ViewInput {
   status: string; level: string; round: number; rounds: number; you: number; snap: Snapshot | null;
 }
 
-const P = (i: number): string => `P${i + 1}`;
+const P = (i: number): string => `Player${i + 1}`;
 const mmss = (ms: number): string => {
   const t = Math.ceil(ms / 1000);
   return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;

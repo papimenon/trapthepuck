@@ -46,6 +46,8 @@ export class Room {
   onFinish: (m: MatchRecord) => void = () => {};
   finished = false; record: MatchRecord | null = null; id = randomBytes(12).toString('hex');
   private hadConnectedPlayer = false;
+  /** Secret handed to the match creator (who is a spectator, not a seat) so they can still fill seats with AI. */
+  readonly hostToken = randomBytes(16).toString('hex');
 
   constructor(public code: string, public opts: RoomOpts, private now = Date.now, private botFactory: BotFactory = stubBot) {
     this.createdAt = now();
@@ -84,7 +86,7 @@ export class Room {
     const p = this.seats[seat]!;
     this.participants.push({ seat, name: p.name, kind: p.kind, round: this.round, tick: this.tickNow() });
   }
-  join(ws: WebSocket, o: { name?: string; kind?: string; auto?: boolean; token?: string }): { seat: number; token: string; spectator: boolean } | null {
+  join(ws: WebSocket, o: { name?: string; kind?: string; auto?: boolean; token?: string }): { seat: number; token: string; spectator: boolean; host?: boolean } | null {
     const now = this.now();
     if (this.finished && !this.record) { send(ws, { t: 'err', msg: 'Match closed' }); return null; }
     this.backfill(now);
@@ -97,7 +99,7 @@ export class Room {
       if (ws.readyState === 1) this.hadConnectedPlayer = true;
       if (previous && previous !== ws) previous.close(4001, 'Seat reconnected');
       if (this.host < 0) this.host = i;
-      if (this.phase !== 'over') this.sys(`P${i + 1} is back`, ws);
+      if (this.phase !== 'over') this.sys(`Player${i + 1} is back`, ws);
       this.welcome(ws, i); this.pushLobby();
       return { seat: i, token: p.token, spectator: false };
     }
@@ -106,7 +108,7 @@ export class Room {
     if (seat < 0) {
       if (this.specs.size >= 100) { send(ws, { t: 'err', msg: 'Spectator limit reached' }); return null; }
       this.specs.add({ ws }); this.welcome(ws, -1);
-      return { seat: -1, token: '', spectator: true };
+      return { seat: -1, token: '', spectator: true, host: !!o.token && o.token === this.hostToken };
     }
     const kind: ParticipantKind = o.auto ? 'auto' : o.kind === 'agent' ? 'agent' : 'human';
     const p = this.player(cleanText(o.name, NAME_MAX) || 'Player', kind, ws, null);
@@ -114,7 +116,7 @@ export class Room {
     if (ws.readyState === 1) this.hadConnectedPlayer = true;
     if (this.host < 0) this.host = seat;
     if (this.opts.quick && this.fillAt === 0) this.fillAt = now + QUICK_FILL_MS;
-    this.sys(`P${seat + 1} joined`, ws);
+    this.sys(`Player${seat + 1} joined`, ws);
     this.welcome(ws, seat); this.pushLobby();
     return { seat, token: p.token, spectator: false };
   }
@@ -138,7 +140,7 @@ export class Room {
     // This server-generated release is logged even when the player exhausted the input cap.
     if (this.phase === 'playing') this.queue.push({ tick: 0, seat: i, kind: 'Bu' });
     if (this.host === i) this.host = this.seats.findIndex((p) => !!p?.ws);
-    if (this.phase !== 'over') { this.sys(`P${i + 1} left`); this.pushLobby(); }
+    if (this.phase !== 'over') { this.sys(`Player${i + 1} left`); this.pushLobby(); }
   }
   fillWithAi(): void {
     if (this.phase !== 'lobby' || !this.humans()) return;
@@ -149,7 +151,7 @@ export class Room {
     const previous = this.seats[i];
     this.seats[i] = this.player('House AI', 'ai', null, this.botFactory());
     this.remember(i);
-    this.sys(previous ? `P${i + 1} replaced` : `P${i + 1} joined`);
+    this.sys(previous ? `Player${i + 1} replaced` : `Player${i + 1} joined`);
   }
   private backfill(now: number): void {
     if (this.phase === 'over' || !this.humans()) return;

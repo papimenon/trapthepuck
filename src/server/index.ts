@@ -124,7 +124,7 @@ export async function createGameServer(options: ServerOptions = {}) {
           (input.level !== undefined && !isLevel(input.level)) || (input.chatBudget !== undefined && typeof input.chatBudget !== 'boolean')) throw new HttpError(400, 'Invalid match options');
       if (rooms.rooms.size >= 1000) throw new HttpError(503, 'Room capacity reached');
       const room = rooms.create(isLevel(input.level) ? input.level : 'standard', input.chatBudget === true);
-      json(res, 201, { id: room.id, code: room.code, level: room.opts.level, expiresAt: room.expiresAt,
+      json(res, 201, { id: room.id, code: room.code, hostToken: room.hostToken, level: room.opts.level, expiresAt: room.expiresAt,
         inviteUrl: `/?code=${room.code}`, spectatorUrl: `/?code=${room.code}&kind=spectator` });
       return;
     }
@@ -185,7 +185,7 @@ export async function createGameServer(options: ServerOptions = {}) {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
   wss.on('connection', (ws: WebSocket) => {
-    let room: Room | undefined, seat = -1;
+    let room: Room | undefined, seat = -1, isHost = false;
     const traffic: number[] = [];
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
@@ -209,7 +209,11 @@ export async function createGameServer(options: ServerOptions = {}) {
         catch { send(ws, { t: 'err', msg: 'Room capacity reached' }); return; }
         if (!target) { send(ws, { t: 'err', msg: 'Match code expired or unknown' }); return; }
         const joined = target.join(ws, message);
-        if (joined) { room = target; seat = joined.seat; }
+        if (joined) { room = target; seat = joined.seat; isHost = !!joined.host; }
+        return;
+      }
+      if (message.t === 'fillai' && room && isHost && seat < 0) {
+        if (room.phase !== 'lobby') send(ws, { t: 'err', msg: 'Lobby host required' }); else room.fillWithAi();
         return;
       }
       if (!room || !room.owns(ws, seat)) { send(ws, { t: 'err', msg: 'Player seat required' }); return; }
