@@ -1,8 +1,10 @@
 /** Replay viewer: re-simulates a round from seed + inputs with the shared sim, and scrubs through it. */
 import { replayRound, snapshot, TICK_HZ } from '../sim';
 import type { Snapshot } from '../sim';
-import { SEAT_COLORS, SEAT_GLYPHS, type MatchRecord } from '../shared/protocol';
+import { SEAT_COLORS, SEAT_GLYPHS, ReplayRecordError, prepareReplayRecord, type MatchRecord } from '../shared/protocol';
 import { replayApi } from './urls';
+import * as snd from './audio';
+import { bounceDelta, playBounces } from './bounce';
 import { DrawView, drawArena, newFx, resizeCanvas } from './render';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -21,7 +23,8 @@ export function simulate(r: MatchRecord, idx: number): Snapshot[] {
   return out;
 }
 
-function load(r: MatchRecord): void {
+function load(raw: MatchRecord): void {
+  const r = prepareReplayRecord(raw); // throws a user-facing Error for unreplayable records
   rec = r;
   $('rv-title').textContent = `${r.code} · ${r.level}`;
   roundSel.replaceChildren(...r.rounds.map((l, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = `${i + 1} · ${l.result}`; return o; }));
@@ -52,7 +55,7 @@ $('rv-play').onclick = () => { if (pos >= frames.length - 1) { pos = 0; renderCh
 scrub.oninput = () => { pos = Number(scrub.value); playing = false; $('rv-play').textContent = '▶'; renderChat(); };
 $<HTMLInputElement>('rv-file').onchange = async (e) => {
   const f = (e.target as HTMLInputElement).files?.[0]; if (!f) return;
-  try { load(JSON.parse(await f.text()) as MatchRecord); } catch { $('rv-title').textContent = '✗'; }
+  try { load(JSON.parse(await f.text()) as MatchRecord); } catch (err) { $('rv-title').textContent = err instanceof ReplayRecordError ? `✗ ${err.message}` : '✗'; }
 };
 
 function frame(now: number): void {
@@ -68,6 +71,8 @@ function frame(now: number): void {
     if (i !== lastDrawn) {
       const prev = frames[i - 1];
       if (prev && Math.hypot(prev.puck.x - s.puck.x, prev.puck.y - s.puck.y) > 1 && i - lastDrawn <= 3) { fx.ghost = { x: prev.puck.x, y: prev.puck.y, t: now }; fx.ripple = { x: s.puck.x, y: s.puck.y, t: now }; }
+      // Sound only while playing forward; the counter delta covers frames skipped at high speed or low frame rates.
+      if (playing && lastDrawn >= 0 && i > lastDrawn) playBounces(bounceDelta(frames[lastDrawn]?.bounces, s.bounces), snd.sBounce);
       if (i % 10 === 0) renderChat();
       lastDrawn = i;
     }
@@ -82,4 +87,6 @@ function frame(now: number): void {
 requestAnimationFrame(frame);
 
 const id = new URLSearchParams(location.search).get('id');
-if (id) fetch(replayApi(id)).then((r) => r.json()).then((r) => load(r as MatchRecord)).catch(() => { $('rv-title').textContent = '✗'; });
+if (id) fetch(replayApi(id)).then((r) => r.json()).then((r) => load(r as MatchRecord)).catch((err) => { $('rv-title').textContent = err instanceof ReplayRecordError ? `✗ ${err.message}` : '✗'; });
+
+$('rv-mute').onclick = () => { snd.setMuted(!snd.isMuted()); $('rv-mute').style.opacity = snd.isMuted() ? '.4' : '1'; };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CORNERS, EPS, InputEvent, JUMP_TICKS, ROUND_TICKS, SimState, TAP_TICKS, TRAP_R, Vec, createSim, dist,
+  BOUNCE_JITTER, CORNERS, EDGES, EPS, InputEvent, JUMP_TICKS, PUCK_MARGIN, PUCK_SPEED, ROUND_TICKS, SimState, TAP_TICKS, TICK_HZ, TRAP_R, Vec, createSim, dist,
   edgeClearance, freeDirections, replayRound, rngNext, snapshot, stepSim,
 } from '../src/sim';
 
@@ -193,21 +193,6 @@ describe('strain undo', () => {
     run(s, 20);
     expect(snapshot(s).links[0].strain).toBe(false);
   });
-  it('rotates which seat is undone when two simultaneous changes conflict', () => {
-    // two bars pushing in opposite directions toward each other's room with one rope almost taut
-    const applied = new Set<string>();
-    for (let t = 0; t < 3; t++) {
-      const s = createSim({ seed: 8, level: 'easy' });
-      setup(s, { x: 0, y: 0 }, ['rope', 'rope', 'rope'], [0.5, 0.35, 0.35]);
-      s.tick = 600 + t; // tick%3 decides who is undone first
-      for (const i of [1, 2]) { s.bHeld[i] = true; s.bSince[i] = s.tick - 1000; } // already past the tap threshold
-      const L = s.links.map((l) => l.L);
-      run(s, 1); // one ordinary continuous tick
-      const changed = [1, 2].filter((i) => s.links[i].L < L[i] - 1e-9);
-      applied.add(changed.join(','));
-    }
-    expect(applied.size).toBeGreaterThan(1);
-  });
   it('never leaves a limit broken by more than 0.02u (fuzz)', () => {
     for (const level of ['easy', 'standard', 'hard'] as const) {
       const s = createSim({ seed: 99, level });
@@ -278,13 +263,15 @@ describe('drive lock', () => {
     stepSim(s, [ev(1, 'Bd')]); run(s, 2); stepSim(s, [ev(1, 'Bu')]);
     expect(s.links[1].L).toBe(400);
   });
-  it('easy: everybody can drive at once', () => {
-    const s = createSim({ seed: 9, level: 'easy' });
-    s.links.forEach((l) => (l.L = 400));
-    stepSim(s, [ev(0, 'Bd'), ev(1, 'Bd'), ev(2, 'Bd')]);
-    run(s, holdTicks);
-    s.links.forEach((l) => expect(l.L).toBeLessThan(400));
-    expect(s.driver).toBe(-1);
+  it('every level: only the lock holder can drive', () => {
+    for (const level of ['easy', 'standard', 'hard'] as const) {
+      const s = createSim({ seed: 9, level });
+      s.links.forEach((l) => (l.L = 400));
+      stepSim(s, [ev(0, 'Bd'), ev(1, 'Bd'), ev(2, 'Bd')]);
+      run(s, holdTicks);
+      expect(s.links.filter((l) => l.L < 400)).toHaveLength(1);
+      expect(s.driver).not.toBe(-1);
+    }
   });
 });
 
@@ -324,14 +311,16 @@ describe('capture and puck', () => {
     stepSim(s, []);
     expect(s.status).toBe('timeout');
   });
-  it('standard/easy puck never moves', () => {
-    const s = createSim({ seed: 12, level: 'standard' });
+  it('easy: puck never moves', () => {
+    const s = createSim({ seed: 12, level: 'easy' });
     const p = { ...s.puck };
-    run(s, JUMP_TICKS * 2);
+    run(s, JUMP_TICKS * 3);
     expect(s.puck).toEqual(p);
+    expect(snapshot(s)).toMatchObject({ jumpInMs: -1, jumps: 0, bounces: 0 });
   });
-  it('hard: puck jumps every 30s to >=100u from the trap, and waits during a capture hold', () => {
-    const s = createSim({ seed: 12, level: 'hard' });
+  it('standard: puck teleports every 10 s to a valid spot >=100u from the trap, and waits during a capture hold', () => {
+    expect(JUMP_TICKS).toBe(600);
+    const s = createSim({ seed: 12, level: 'standard' });
     const p = { ...s.puck };
     run(s, JUMP_TICKS - 1);
     expect(s.puck).toEqual(p);
@@ -339,9 +328,9 @@ describe('capture and puck', () => {
     expect(s.puck).not.toEqual(p);
     expect(dist(s.puck, s.trap)).toBeGreaterThanOrEqual(100);
     expect(edgeClearance(s.puck)).toBeGreaterThanOrEqual(60);
-    expect(snapshot(s).jumpInMs).toBe(30000);
+    expect(snapshot(s)).toMatchObject({ jumpInMs: 10000, jumps: 1 });
 
-    const h = createSim({ seed: 13, level: 'hard' });
+    const h = createSim({ seed: 13, level: 'standard' });
     run(h, JUMP_TICKS - 20);
     h.puck = { x: 0, y: 0 };
     run(h, 19); // capture 19 ticks
@@ -350,6 +339,61 @@ describe('capture and puck', () => {
     expect(h.capture).toBeGreaterThan(0);
     run(h, 45); // finishes the hold
     expect(h.status).toBe('won');
+  });
+  it('standard: every relocation across many seeds is inside the arena and never inside the capture ring', () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const s = createSim({ seed, level: 'standard', roundTicks: JUMP_TICKS * 6 + 1 });
+      let seen = s.jumps;
+      for (let t = 0; t < JUMP_TICKS * 6; t++) {
+        stepSim(s, []);
+        if (s.jumps !== seen) {
+          seen = s.jumps;
+          expect(edgeClearance(s.puck)).toBeGreaterThanOrEqual(60);
+          expect(dist(s.puck, s.trap)).toBeGreaterThanOrEqual(100);
+        }
+      }
+      expect(s.jumps).toBe(6);
+    }
+  });
+  it('hard: puck drifts slowly in a straight line, never teleports, stays reachable', () => {
+    const s = createSim({ seed: 12, level: 'hard' });
+    let prev = { ...s.puck };
+    for (let t = 0; t < 600 && s.bounces === 0; t++) {
+      stepSim(s, []);
+      expect(dist(s.puck, prev)).toBeCloseTo(PUCK_SPEED / TICK_HZ, 6);
+      prev = { ...s.puck };
+    }
+    expect(s.jumps).toBe(0);
+    expect(snapshot(s).jumpInMs).toBe(-1);
+  });
+  it('hard: bounces off walls with small jitter, counts them, and never leaves the margin', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const s = createSim({ seed, level: 'hard', roundTicks: 600 * TICK_HZ });
+      let bounces = 0, dirBefore = { ...s.pv };
+      for (let t = 0; t < 120 * TICK_HZ; t++) {
+        const before = s.bounces;
+        stepSim(s, []);
+        expect(edgeClearance(s.puck)).toBeGreaterThanOrEqual(PUCK_MARGIN - 1e-6);
+        expect(Math.hypot(s.pv.x, s.pv.y)).toBeCloseTo(1, 9);
+        if (s.bounces === before) { expect(s.pv).toEqual(dirBefore); } else {
+          bounces += s.bounces - before;
+          if (s.bounces - before === 1) { // single wall: new heading within jitter of the pure reflection
+            const e = EDGES.reduce((b, c) => (Math.abs(c.nx * (s.puck.x - c.a.x) + c.ny * (s.puck.y - c.a.y) - PUCK_MARGIN) < Math.abs(b.nx * (s.puck.x - b.a.x) + b.ny * (s.puck.y - b.a.y) - PUCK_MARGIN) ? c : b));
+            const dn = dirBefore.x * e.nx + dirBefore.y * e.ny;
+            const rx = dirBefore.x - 2 * dn * e.nx, ry = dirBefore.y - 2 * dn * e.ny;
+            expect(Math.abs(Math.atan2(rx * s.pv.y - ry * s.pv.x, rx * s.pv.x + ry * s.pv.y))).toBeLessThanOrEqual(BOUNCE_JITTER + 1e-9);
+          }
+        }
+        dirBefore = { ...s.pv };
+      }
+      expect(bounces).toBeGreaterThan(3);
+      expect(s.bounces).toBe(bounces);
+    }
+  });
+  it('hard: trajectory is deterministic per seed and differs between seeds', () => {
+    const path = (seed: number): Vec => { const s = createSim({ seed, level: 'hard', roundTicks: 600 * TICK_HZ }); run(s, 90 * TICK_HZ); return { x: s.puck.x, y: s.puck.y }; };
+    expect(path(5)).toEqual(path(5));
+    expect(path(5)).not.toEqual(path(6));
   });
 });
 

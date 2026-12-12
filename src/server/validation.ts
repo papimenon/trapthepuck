@@ -1,7 +1,7 @@
 import type { ClientMsg } from '../shared/protocol';
-import type { Level } from '../sim';
+import { LEVELS, type Level } from '../sim';
 
-export const isLevel = (value: unknown): value is Level => value === 'easy' || value === 'standard' || value === 'hard';
+export const isLevel = (value: unknown): value is Level => typeof value === 'string' && (LEVELS as readonly string[]).includes(value);
 export function isObject(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 export function clientMessage(value: unknown): ClientMsg | null {
   if (!isObject(value)) return null;

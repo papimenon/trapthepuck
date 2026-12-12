@@ -34,7 +34,7 @@ async function client(headers: Record<string, string> = {}) {
   } };
 }
 const post = (payload: unknown = {}, path = '/api/matches', headers: Record<string, string> = {}) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
-const record = (): MatchRecord => ({ id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
+const record = (): MatchRecord => ({ levelScheme: 2, id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
   seats: [0, 1, 2].map((i) => ({ name: i === 0 ? '=SUM(1,2)' : 'Player', kind: 'human' })),
   rounds: [{ round: 1, seed: 42, level: 'standard', ticks: 60, roundTicks: 60, events: [{ tick: 0, seat: 0, kind: 'A' }], result: 'timeout' }],
   chat: [{ id: 1, tick: 12, round: 1, seat: 0, kind: 'human', name: '<b>x</b>', text: '<script>alert(1)</script> [go](javascript:evil)' }],
@@ -329,6 +329,19 @@ describe('persistence, exports and leaderboard endpoints', () => {
     const reloaded = new MatchStore(join(root, 'data')); await reloaded.load();
     expect(await reloaded.get(saved.id)).toEqual(persisted);
     expect(await reloaded.get('../private')).toBeUndefined();
+  });
+
+  it('migrates legacy-scheme records on load: old standard -> easy (replay-exact), old easy/hard skipped', async () => {
+    const dir = join(root, 'legacy'); await mkdir(dir, { recursive: true });
+    const legacy = (id: string, level: string) => { const { levelScheme: _drop, ...r } = record(); return { ...r, id, level, rounds: r.rounds.map((x) => ({ ...x, level })) }; };
+    await writeFile(join(dir, 'aaaaaaaaaaaa.json'), JSON.stringify(legacy('aaaaaaaaaaaa', 'standard')));
+    await writeFile(join(dir, 'bbbbbbbbbbbb.json'), JSON.stringify(legacy('bbbbbbbbbbbb', 'easy')));
+    await writeFile(join(dir, 'cccccccccccc.json'), JSON.stringify(legacy('cccccccccccc', 'hard')));
+    await writeFile(join(dir, 'dddddddddddd.json'), JSON.stringify({ ...record(), id: 'dddddddddddd', level: 'standard' })); // current scheme keeps 'standard'
+    const store = new MatchStore(dir); await store.load();
+    expect(store.records.get('aaaaaaaaaaaa')).toMatchObject({ level: 'easy', levelScheme: 2, rounds: [{ level: 'easy' }] });
+    expect(store.records.has('bbbbbbbbbbbb')).toBe(false); expect(store.records.has('cccccccccccc')).toBe(false);
+    expect(store.records.get('dddddddddddd')).toMatchObject({ level: 'standard', levelScheme: 2 });
   });
 
   it('returns replay JSON, Markdown and CSV with safely encoded user content', async () => {

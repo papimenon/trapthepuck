@@ -6,7 +6,7 @@ import {
 } from '../sim';
 import { roundSeed } from '../sim/rng';
 import {
-  CHAT_BUDGET, CHAT_MAX, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
+  CHAT_BUDGET, CHAT_MAX, LEVEL_SCHEME, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
   type ParticipantKind, type ParticipantChange, type Phase, ROUNDS, type SeatInfo, type ServerMsg, cleanText,
 } from '../shared/protocol';
 import { type AiApi, type Bot, type BotFactory, stubBot, viewFor } from './bot';
@@ -236,7 +236,7 @@ export class Room {
     // Empty rooms and abandoned pre-game lobbies are not matches.
     if (!this.hadConnectedPlayer || this.round === 0) { this.pushLobby(); return; }
     const record: MatchRecord = {
-      id: this.id, code: this.code, seed: this.matchSeed, level: this.opts.level, quick: this.opts.quick,
+      levelScheme: LEVEL_SCHEME, id: this.id, code: this.code, seed: this.matchSeed, level: this.opts.level, quick: this.opts.quick,
       createdAt: this.createdAt, finishedAt: this.now(), aborted,
       seats: this.seats.map((p) => ({ name: p?.name ?? '', kind: p?.kind ?? 'ai' })),
       participants: this.participants.slice(), rounds: this.logs.slice(), chat: this.chat.slice(),

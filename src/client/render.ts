@@ -173,8 +173,7 @@ function drawTrap(ctx: CanvasRenderingContext2D, s: Snapshot, now: number, fx: F
 
 function drawNode(ctx: CanvasRenderingContext2D, i: number, s: Snapshot | null, v: DrawView, now: number): void {
   const P = CORNERS[i], col = SEAT_COLORS[i];
-  const easy = v.level === 'easy';
-  const driving = !!s && ((s.driver === i) || (easy && s.held[i])) || v.fx.localHeld[i];
+  const driving = !!s && s.driver === i || v.fx.localHeld[i];
   ctx.save();
   if (driving) { ctx.shadowColor = col; ctx.shadowBlur = 22; }
   ctx.fillStyle = '#0A0C10'; ctx.strokeStyle = col; ctx.lineWidth = 2.5;
