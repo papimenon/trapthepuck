@@ -14,6 +14,8 @@ import { type AiApi, type Bot, type BotFactory, stubBot, viewFor } from './bot';
 export const LOBBY_TTL = 15 * 60_000;
 export const QUICK_FILL_MS = 30_000;
 export const LEAVE_FILL_MS = 10_000;
+/** Empty rooms survive this long so a dropped single human can reconnect (client retries start at 500ms). */
+export const EMPTY_GRACE_MS = 3000;
 export const INPUT_CAP = 20;
 export const CHAT_GAP_MS = 1000;
 const COUNTDOWN_MS = 3000;
@@ -253,7 +255,9 @@ export class Room {
   /** Global timer; false means memberships should be closed and the room removed. */
   update(now: number): boolean {
     if (!this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
-      this.abort(); return false;
+      // Grace is measured from the most recent disconnect, so a long-idle tick removes the room at once.
+      const lastLeft = Math.max(-Infinity, ...this.seats.map((p) => (p && !p.bot && !p.ws && p.emptySince !== null ? p.emptySince : -Infinity)));
+      if (now - lastLeft >= EMPTY_GRACE_MS) { this.abort(); return false; }
     }
     if (this.phase === 'over') return now - this.phaseAt < LOBBY_TTL && (this.specs.size > 0 || this.seats.some((p) => !!p?.ws));
     if (this.phase === 'lobby' && now >= this.expiresAt) return false;

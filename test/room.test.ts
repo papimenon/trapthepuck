@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
+import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
 import { replayRound, snapshot } from '../src/sim';
 import type { ServerMsg } from '../src/shared/protocol';
 
@@ -95,6 +95,23 @@ describe('rooms and lifecycle', () => {
     Object.defineProperty(player.ws, 'readyState', { value: 2 });
     expect(room.update(Date.now())).toBe(false);
     expect(room.record).toBeNull(); expect(room.round).toBe(0);
+  });
+
+  it('gives a dropped lone human a short grace period before removing the room', () => {
+    const room = makeRoom(), player = peer();
+    room.join(player.ws, {}); room.fillWithAi();
+    const t0 = Date.now();
+    room.leave(player.ws);
+    expect(room.update(t0 + EMPTY_GRACE_MS - 1)).toBe(true);
+    expect(room.update(t0 + EMPTY_GRACE_MS + 1)).toBe(false);
+  });
+  it('a human who returns inside the grace period keeps the room', () => {
+    const room = makeRoom(), player = peer();
+    room.join(player.ws, {}); const tok = room.seats[0]!.token; room.fillWithAi();
+    const t0 = Date.now(); room.leave(player.ws);
+    expect(room.update(t0 + 500)).toBe(true);
+    expect(room.join(peer().ws, { token: tok })?.seat).toBe(0);
+    expect(room.update(t0 + EMPTY_GRACE_MS * 3)).toBe(true);
   });
 
   it('refuses to record a round that never had a connected remote player', () => {

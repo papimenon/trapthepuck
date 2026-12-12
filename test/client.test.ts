@@ -47,7 +47,7 @@ describe('client URLs', () => {
     expect(closeAction(4001, 'Seat reconnected')).toMatchObject({ act: 'stop' });
     expect(closeAction(4001, '').reason).toMatch(/another tab/);
     expect(closeAction(1000, 'Match closed')).toEqual({ act: 'stop', reason: 'Match closed' });
-    expect(closeAction(1008, '').act).toBe('reconnect');
+    expect(closeAction(1008, '').act).toBe('stop');
     expect(closeAction(1006, '').reason).toMatch(/1006/);
   });
 });

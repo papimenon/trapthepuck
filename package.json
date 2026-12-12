@@ -14,7 +14,7 @@
     "smoke": "tsx scripts/smoke.ts",
     "build:client": "node scripts/build-client.mjs",
     "mock": "tsx scripts/mock-server.ts",
-    "e2e": "node e2e/chat.mjs && node e2e/identity.mjs"
+    "e2e": "node e2e/chat.mjs && node e2e/identity.mjs && node e2e/tabs.mjs"
   },
   "dependencies": {
     "ws": "^8.23.2"
