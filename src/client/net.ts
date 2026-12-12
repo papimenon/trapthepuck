@@ -3,7 +3,7 @@ import type { ClientMsg, ServerMsg } from '../shared/protocol';
 export class Net {
   ws: WebSocket | null = null;
   onmsg: (m: ServerMsg) => void = () => {};
-  onclose: () => void = () => {};
+  onclose: (code: number, reason: string) => void = () => {};
   private queue: string[] = [];
   open(): void {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -11,7 +11,7 @@ export class Net {
     this.ws = ws;
     ws.onopen = () => { for (const q of this.queue) ws.send(q); this.queue = []; };
     ws.onmessage = (e) => { try { this.onmsg(JSON.parse(String(e.data)) as ServerMsg); } catch { /* ignore malformed */ } };
-    ws.onclose = () => this.onclose();
+    ws.onclose = (e) => this.onclose(e.code, e.reason);
   }
   close(): void {
     const ws = this.ws;
