@@ -61,11 +61,12 @@ const myName = (): string => { const n = nameEl.value.trim(); try { sessionStora
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
 function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, hostToken?: string): void {
+  if (!tabChecked) { void tabReady.then(() => connectAndJoin(c, kind, hostToken)); return; } // never join before ownership is (re)validated
   hosting = !!hostToken;
   code = c.toUpperCase();
   joined = false;
   net.open();
-  lastChatId = 0;
+  lastChatId = 0; chatLog.replaceChildren(); // a fresh join replays history: drop what a previous identity left behind
   // A stored seat token is only honoured once tab ownership is verified (see tabs.ts): copied tabs have discarded theirs.
   const st = store();
   const token = tabChecked && st ? loadToken(st, code) : undefined;
@@ -80,7 +81,7 @@ $('host').onclick = async () => {
     connectAndJoin(r.code, 'spectator', r.hostToken);
   } catch { lobbyErr('could not host'); }
 };
-$('quick').onclick = () => { lastChatId = 0; joined = false; hosting = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
+$('quick').onclick = () => { if (!tabChecked) { void tabReady.then(() => $('quick').click()); return; } lastChatId = 0; chatLog.replaceChildren(); joined = false; hosting = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
 $('join').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c); };
 $('spectate').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, 'spectator'); };
 $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('join').click(); });
@@ -179,6 +180,7 @@ net.onmsg = (m: ServerMsg): void => {
       joinArgs = { code: m.code, kind: m.spectator ? 'spectator' : (joinArgs?.kind === 'agent' || wantKind === 'agent' ? 'agent' : 'human'), token: m.token || joinArgs?.token };
       seat = m.spectator ? -1 : m.seat; spectator = m.spectator; code = m.code;
       { const st = store(); if (st) saveToken(st, m.code, m.token); }
+      document.body.dataset.joins = String(Number(document.body.dataset.joins || 0) + 1);
       document.body.dataset.seat = String(seat); document.body.dataset.spectator = spectator ? '1' : '0';
       break;
     case 'lobby':
@@ -380,18 +382,26 @@ setInterval(() => net.send({ t: 'ping', c: Date.now() }), 15000);
 // ---------- boot ----------
 // bfcache: drop the lease and sockets on pagehide (keeps the page eligible); on a restore, re-validate ownership before rejoining.
 window.addEventListener('pagehide', () => { rc.dispose(); net.close(); releaseTab(); });
-window.addEventListener('pageshow', (e) => {
-  if (!e.persisted || !joinArgs || $('game').classList.contains('hidden')) return;
-  void revalidateTab().then(({ copied }) => {
+/** Ownership gate: every join waits for it, so no page ever uses a token before its lease is (re)validated. */
+let tabReady: Promise<void> = Promise.resolve();
+function validateTab(check: Promise<{ copied: boolean }>): Promise<{ copied: boolean }> {
+  tabChecked = false;
+  const r = check.then((v) => {
     const st = store();
-    if (copied) { if (st) purgeTokens(st, true); if (joinArgs && joinArgs.kind !== 'spectator') joinArgs = { ...joinArgs, token: undefined }; }
-    if (!joinArgs) return;
+    if (st) purgeTokens(st, v.copied); // copied tab: drop inherited seats; otherwise just expire old tokens
+    if (v.copied && joinArgs && joinArgs.kind !== 'spectator') joinArgs = { ...joinArgs, token: undefined };
+    tabChecked = true;
+    return v;
+  });
+  tabReady = r.then(() => {});
+  return r;
+}
+window.addEventListener('pageshow', (e) => {
+  if (!e.persisted) return;
+  // EVERY restored page re-acquires its lease, whether or not it had joined (an idle lobby may join later with a stale identity).
+  void validateTab(revalidateTab()).then(({ copied }) => {
+    if (!joinArgs || $('game').classList.contains('hidden')) return;
     if (copied && joinArgs.kind !== 'spectator') connectAndJoin(joinArgs.code, joinArgs.kind); else reconnect();
   });
 });
-void claimTab().then(({ copied }) => {
-  const st = store();
-  if (st) purgeTokens(st, copied); // copied tab: drop inherited seats; otherwise just expire old tokens
-  tabChecked = true;
-  if (boot.code) connectAndJoin(boot.code);
-});
+void validateTab(claimTab()).then(() => { if (boot.code) connectAndJoin(boot.code); });
