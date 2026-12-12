@@ -8,6 +8,7 @@ import { Reconnector } from './reconnect';
 import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
 import * as snd from './audio';
+import { bounceDelta, playBounces } from './bounce';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const boot = parseBoot(location.search);
@@ -224,7 +225,7 @@ function onSnap(s: Snapshot, ty: boolean[]): void {
   typing = ty && ty.length === 3 ? ty : [false, false, false];
   if (phase !== 'playing' && s.status === 'playing') { phase = 'playing'; overlay(null); }
   if (prev) {
-    if (s.bounces > prev.bounces) snd.sBounce();
+    playBounces(bounceDelta(prev.bounces, s.bounces), snd.sBounce);
     if (s.jumps > prev.jumps) {
       fx.ghost = { x: prev.puck.x, y: prev.puck.y, t: now }; fx.ripple = { x: s.puck.x, y: s.puck.y, t: now + 350 }; snd.sJump();
     }

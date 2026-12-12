@@ -82,3 +82,19 @@ export function migrateLegacyRecord(record: MatchRecord): MatchRecord | null {
   if (record.level !== 'standard') return null;
   return { ...record, levelScheme: LEVEL_SCHEME, level: 'easy', rounds: record.rounds.map((r) => ({ ...r, level: 'easy' as const })) };
 }
+
+export class ReplayRecordError extends Error {}
+
+/**
+ * Validate and migrate a record opened in the replay viewer (uploaded file or fetched by id).
+ * Legacy `standard` becomes `easy`; legacy `easy`/`hard` are rejected because replaying them under the
+ * current rules would silently show a different game.
+ */
+export function prepareReplayRecord(raw: unknown): MatchRecord {
+  const r = raw as MatchRecord | null;
+  if (!r || typeof r !== 'object' || !Array.isArray(r.rounds) || typeof r.level !== 'string') throw new ReplayRecordError('Not a valid match file');
+  const migrated = migrateLegacyRecord(r);
+  if (!migrated) throw new ReplayRecordError(`This match was recorded with the retired "${r.level}" difficulty and can no longer be replayed`);
+  if (!migrated.rounds.every((x) => ['easy', 'standard', 'hard'].includes(x.level))) throw new ReplayRecordError('Not a valid match file');
+  return migrated;
+}

@@ -251,6 +251,8 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
     s.jumpAt = s.tick + JUMP_TICKS;
     s.jumps++;
   }
+  // Hard: the capture check above uses the puck position from the end of the previous tick (a 0.2u lag).
+  // Kept as-is so recorded rounds replay identically.
   if (s.level === 'hard') movePuck(s);
   if (s.tick >= s.roundTicks) { s.status = 'timeout'; s.endTick = s.tick; }
 }
