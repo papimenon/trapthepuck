@@ -83,6 +83,19 @@ function showGame(): void {
   net.onclose = () => { overlay((o) => { o.append(el('div', 'glyph', '⚡')); const b = el('button', '', '↻'); b.onclick = () => location.reload(); o.append(b); }); };
 }
 
+const BETWEEN_S = 3; // mirrors server BETWEEN_MS
+let betweenTimer = 0;
+/** 'Timed out' banner; if another round follows, run the 3-2-1 until the server's `round` message. */
+function timedOut(next: boolean): void {
+  clearInterval(betweenTimer);
+  const msg = el('div', 'big', 'Timed out'); msg.style.fontSize = '48px';
+  const n = el('div', 'big', next ? String(BETWEEN_S) : '');
+  overlay((o) => { o.append(msg, n); });
+  if (!next) return;
+  let left = BETWEEN_S;
+  betweenTimer = window.setInterval(() => { left--; if (left <= 0 || phase !== 'between') clearInterval(betweenTimer); else n.textContent = String(left); }, 1000);
+}
+
 // ---------- overlay ----------
 const ov = $('overlay');
 function overlay(fill: ((o: HTMLElement) => void) | null): void {
@@ -161,7 +174,8 @@ net.onmsg = (m: ServerMsg): void => {
     case 'roundend':
       if (m.result === 'won') { fx.winAt = performance.now(); snd.sSnap(); }
       phase = 'between';
-      overlay((o) => o.append(el('div', 'glyph', m.result === 'won' ? '✓' : '⌛')));
+      if (m.result === 'won') overlay((o) => o.append(el('div', 'glyph', '✓')));
+      else timedOut(m.round < rounds);
       break;
     case 'matchend':
       phase = 'over'; lastMatch = { id: m.id, won: m.result.won, round: m.result.round, timeMs: m.result.timeMs };

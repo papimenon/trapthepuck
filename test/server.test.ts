@@ -178,16 +178,16 @@ describe('HTTP and WebSocket integration', () => {
     const [error] = await once(denied, 'error'); expect(String(error)).toContain('403');
   });
 
-  it('caps input events independently of the transport flood limit', async () => {
+  it('caps input events and never closes the socket for message volume', async () => {
     const { code } = await (await post()).json(); const c = await client();
     await c.send({ t: 'join', code }); await c.send({ t: 'fillai' });
     app.rooms.update(now); now += 3000; app.rooms.update(now);
     for (let i = 0; i < 25; i++) c.ws.send(JSON.stringify({ t: 'in', k: 'A' }));
     await c.send({ t: 'ping', c: 1 });
     expect(app.rooms.get(code)?.queue.filter((e) => e.seat === 0)).toHaveLength(20);
-    const closed = once(c.ws, 'close');
     for (let i = 0; i < 65; i++) c.ws.send(JSON.stringify({ t: 'ping' }));
-    const [closeCode] = await closed; expect(closeCode).toBe(1008);
+    await c.send({ t: 'ping', c: 2 });
+    expect(c.ws.readyState).toBe(WebSocket.OPEN);
   });
 
   it('rejects oversized frames and serves only files inside the public roots', async () => {

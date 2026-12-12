@@ -33,7 +33,7 @@ Subsequent messages:
 - `{ t: "fillai" }`: host only, lobby only; fill remaining seats immediately.
 - `{ t: "ping", c?: number }`: `pong` echoes c.
 
-Spectators receive broadcasts but cannot input, chat, type or fill seats. Messages from an obsolete connection have no authority. General socket traffic is additionally bounded at 60 messages per second.
+Spectators receive broadcasts but cannot input, chat, type or fill seats. Messages from an obsolete connection have no authority.
 
 ## Lifecycle and persistence
 

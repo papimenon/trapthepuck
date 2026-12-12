@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createSim, snapshot, stepSim } from '../src/sim';
-import { interpSnap } from '../src/client/render';
+import { borderColor, interpSnap } from '../src/client/render';
 
 describe('client interpolation', () => {
   it('lerps trap and clock between snapshots', () => {
@@ -37,5 +37,22 @@ describe('client URLs', () => {
     expect(parseBoot('?code=ABCD').kind).toBe('human');
     expect(parseBoot('?code=abc').code).toBeNull();
     expect(parseBoot('?view=text').view).toBe('text');
+  });
+});
+
+describe('triangle border by time left', () => {
+  const base = { ...snapshot(createSim({ seed: 1, level: 'standard' })), tick: 10, status: 'playing' as const };
+  it('is dim, then orange at 30s, then pulsing red at 10s', () => {
+    expect(borderColor({ ...base, clockMs: 31_000 }, 0)).toBe('#2A3140');
+    expect(borderColor({ ...base, clockMs: 30_000 }, 0)).toBe('#FF8A3D');
+    expect(borderColor({ ...base, clockMs: 10_500 }, 0)).toBe('#FF8A3D');
+    const reds = new Set([0, 125, 250, 375].map((ms) => borderColor({ ...base, clockMs: 10_000 }, ms)));
+    expect(reds.size).toBeGreaterThan(1);
+    for (const c of reds) expect(c).toMatch(/^rgba\(255,59,59,/);
+  });
+  it('stays dim before the round starts or after it ends', () => {
+    expect(borderColor(null, 0)).toBe('#2A3140');
+    expect(borderColor({ ...base, tick: 0, clockMs: 0 }, 0)).toBe('#2A3140');
+    expect(borderColor({ ...base, status: 'timeout', clockMs: 0 }, 0)).toBe('#2A3140');
   });
 });
