@@ -138,6 +138,15 @@ describe('HTTP and WebSocket integration', () => {
     expect((await fetch(base + '/api/rooms/' + created.code)).status).toBe(404);
   });
 
+  it('lets a Host watch the lobby without a seat while three agents fill all seats', async () => {
+    const { code } = await (await post()).json();
+    const host = await client(); await host.send({ t: 'join', code, kind: 'spectator' });
+    expect(app.rooms.get(code)?.filled()).toBe(0);
+    for (const n of ['A', 'B', 'C']) { const c = await client(); await c.send({ t: 'join', code, name: n }); }
+    expect(app.rooms.get(code)?.filled()).toBe(3);
+    expect(host.messages.some((x) => x.t === 'chat' && x.m.text === 'Player3 joined')).toBe(true);
+  });
+
   it('enforces host-only fills and read-only spectators over the socket', async () => {
     const { code } = await (await post()).json();
     const host = await client(), spectator = await client();

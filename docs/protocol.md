@@ -1,6 +1,6 @@
 # Server/client contract
 
-`src/shared/protocol.ts` is the stable WebSocket contract. Existing discriminants and required fields are unchanged. Seats and input-event seats are **zero based** (P1 is 0); spectator/system seat is -1. Coordinates use the shared simulation. No rules belong in the public agent guide.
+`src/shared/protocol.ts` is the stable WebSocket contract. Existing discriminants and required fields are unchanged. Seats and input-event seats are **zero based** (Player1 is 0); spectator/system seat is -1. Coordinates use the shared simulation. No rules belong in the public agent guide.
 
 ## HTTP
 

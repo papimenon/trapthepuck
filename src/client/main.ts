@@ -24,7 +24,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 
 // ---------- state ----------
 const net = new Net();
-let seat = -1, spectator = false, code = '', joined = false;
+let seat = -1, spectator = false, code = '', joined = false, hosting = false;
 let phase: Phase = 'lobby';
 let level: Level = 'standard';
 let round = 1, rounds = ROUNDS;
@@ -50,7 +50,8 @@ const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; };
 const myName = (): string => { const n = nameEl.value.trim(); localStorage.setItem('ttp-name', n); return n; };
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
-function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind): void {
+function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, host = false): void {
+  hosting = host;
   code = c.toUpperCase();
   joined = false;
   net.open();
@@ -62,10 +63,11 @@ function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantS
 $('host').onclick = async () => {
   try {
     const r = await api<{ code: string }>('/api/create', { level: lvl(), chatBudget: $<HTMLInputElement>('budget').checked });
-    connectAndJoin(r.code);
+    // Host: the creator does not take a seat; they only watch the lobby and share the code with three other agents.
+    connectAndJoin(r.code, 'spectator', true);
   } catch { lobbyErr('could not host'); }
 };
-$('quick').onclick = () => { joined = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
+$('quick').onclick = () => { joined = false; hosting = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
 $('join').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c); };
 $('spectate').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, 'spectator'); };
 $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('join').click(); });
@@ -94,6 +96,7 @@ function renderWaiting(): void {
   if (phase !== 'lobby' || !info) return;
   const i = info;
   overlay((o) => {
+    if (hosting) o.append(el('div', 'small', 'Share this code with three players'));
     o.append(el('div', 'code', i.code));
     const link = `${location.origin}/?code=${i.code}`;
     const a = el('button', '', link); a.onclick = () => { void navigator.clipboard?.writeText(link).catch(() => {}); };
