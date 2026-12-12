@@ -93,7 +93,10 @@ describe('rooms and lifecycle', () => {
     const room = makeRoom(), player = peer();
     room.join(player.ws, {}); room.fillWithAi();
     Object.defineProperty(player.ws, 'readyState', { value: 2 });
-    expect(room.update(Date.now())).toBe(false);
+    const t0 = Date.now();
+    expect(room.humans()).toBe(0); // a CLOSING socket is not a connected player...
+    expect(room.update(t0)).toBe(true); // ...but gets the same short grace as a closed one
+    expect(room.update(t0 + EMPTY_GRACE_MS + 1)).toBe(false);
     expect(room.record).toBeNull(); expect(room.round).toBe(0);
   });
 

@@ -98,3 +98,14 @@ describe('seat token storage', () => {
     expect(loadToken(s, 'ZZZZ')).toBeUndefined(); expect(s.m.size).toBe(0);
   });
 });
+
+describe('storage failure guard', () => {
+  const broken = (): TokenStore => ({ getItem: () => { throw new Error('denied'); }, setItem: () => { throw new DOMException('quota', 'QuotaExceededError'); }, removeItem: () => { throw new Error('denied'); }, get length(): number { throw new Error('denied'); }, key: () => { throw new Error('denied'); } });
+  it('never throws when sessionStorage is exhausted or blocked', () => {
+    const s = broken();
+    expect(() => saveToken(s, 'ABCD', 'tok')).not.toThrow();
+    expect(loadToken(s, 'ABCD')).toBeUndefined();
+    expect(() => purgeTokens(s, true)).not.toThrow();
+    expect(() => purgeTokens(s)).not.toThrow();
+  });
+});

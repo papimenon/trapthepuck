@@ -255,8 +255,14 @@ export class Room {
   /** Global timer; false means memberships should be closed and the room removed. */
   update(now: number): boolean {
     if (!this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
-      // Grace is measured from the most recent disconnect, so a long-idle tick removes the room at once.
-      const lastLeft = Math.max(-Infinity, ...this.seats.map((p) => (p && !p.bot && !p.ws && p.emptySince !== null ? p.emptySince : -Infinity)));
+      // Grace is measured from the most recent disconnect (a still-closing socket counts as disconnected from first sight),
+      // so a long-idle tick removes the room at once.
+      let lastLeft = -Infinity;
+      for (const p of this.seats) {
+        if (!p || p.bot || p.ws?.readyState === 1) continue;
+        if (p.emptySince === null) p.emptySince = now;
+        lastLeft = Math.max(lastLeft, p.emptySince);
+      }
       if (now - lastLeft >= EMPTY_GRACE_MS) { this.abort(); return false; }
     }
     if (this.phase === 'over') return now - this.phaseAt < LOBBY_TTL && (this.specs.size > 0 || this.seats.some((p) => !!p?.ws));

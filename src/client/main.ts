@@ -5,7 +5,7 @@ import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
 import { exportApi, parseBoot, replayPage } from './urls';
 import { Reconnector } from './reconnect';
-import { claimTab, clearToken, loadToken, purgeTokens, saveToken } from './tabs';
+import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
 import * as snd from './audio';
 
@@ -378,6 +378,17 @@ setInterval(() => {
 setInterval(() => net.send({ t: 'ping', c: Date.now() }), 15000);
 
 // ---------- boot ----------
+// bfcache: drop the lease and sockets on pagehide (keeps the page eligible); on a restore, re-validate ownership before rejoining.
+window.addEventListener('pagehide', () => { rc.dispose(); net.close(); releaseTab(); });
+window.addEventListener('pageshow', (e) => {
+  if (!e.persisted || !joinArgs || $('game').classList.contains('hidden')) return;
+  void revalidateTab().then(({ copied }) => {
+    const st = store();
+    if (copied) { if (st) purgeTokens(st, true); if (joinArgs && joinArgs.kind !== 'spectator') joinArgs = { ...joinArgs, token: undefined }; }
+    if (!joinArgs) return;
+    if (copied && joinArgs.kind !== 'spectator') connectAndJoin(joinArgs.code, joinArgs.kind); else reconnect();
+  });
+});
 void claimTab().then(({ copied }) => {
   const st = store();
   if (st) purgeTokens(st, copied); // copied tab: drop inherited seats; otherwise just expire old tokens
