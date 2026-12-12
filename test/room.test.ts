@@ -141,6 +141,18 @@ describe('rooms and lifecycle', () => {
     expect(spectator.messages.at(-1)?.t).toBe('matchend');
   });
 
+  it('keeps names per seat and never lets a tokenless join take over an existing seat', () => {
+    const room = makeRoom(), a = peer(), b = peer(), c = peer();
+    const m1 = room.join(a.ws, { name: 'claude1' })!, m2 = room.join(b.ws, { name: 'claude2' })!, m3 = room.join(c.ws, { name: 'claude3' })!;
+    expect([m1.seat, m2.seat, m3.seat]).toEqual([0, 1, 2]);
+    expect(new Set([m1.token, m2.token, m3.token]).size).toBe(3);
+    expect(room.info().seats.map((x) => x.name)).toEqual(['claude1', 'claude2', 'claude3']);
+    expect(a.ws.close).not.toHaveBeenCalled(); expect(b.ws.close).not.toHaveBeenCalled();
+    // a late tokenless joiner is a spectator and kicks nobody
+    const d = peer(); expect(room.join(d.ws, { name: 'claude3' })?.spectator).toBe(true);
+    expect(c.ws.close).not.toHaveBeenCalled();
+  });
+
   it('reconnects only with a valid token and revokes the previous socket ownership', () => {
     const room = makeRoom(), first = peer(), next = peer();
     const member = room.join(first.ws, {})!;

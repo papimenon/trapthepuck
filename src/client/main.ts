@@ -3,7 +3,7 @@ import { CORNERS } from '../sim';
 import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, CHAT_BUDGET, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
-import { exportApi, parseBoot, replayPage } from './urls';
+import { closeAction, exportApi, parseBoot, replayPage } from './urls';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
 import * as snd from './audio';
 
@@ -24,6 +24,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 
 // ---------- state ----------
 const net = new Net();
+let joinArgs: { code: string; kind: 'human' | 'agent' | 'spectator'; token?: string } | null = null;
+let retries = 0;
 let seat = -1, spectator = false, code = '', joined = false, hosting = false;
 let phase: Phase = 'lobby';
 let level: Level = 'standard';
@@ -45,9 +47,12 @@ else if (wantKind === 'agent') $('badge').textContent = 'agent';
 
 // ---------- lobby ----------
 const nameEl = $<HTMLInputElement>('name');
-nameEl.value = localStorage.getItem('ttp-name') || '';
+// Identity is per-tab: ?name= wins, else sessionStorage (never localStorage, which every tab of a browser profile shares).
+let storedName = '';
+try { storedName = sessionStorage.getItem('ttp-name') || ''; } catch { /* storage blocked */ }
+nameEl.value = boot.name ?? storedName;
 const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; };
-const myName = (): string => { const n = nameEl.value.trim(); localStorage.setItem('ttp-name', n); return n; };
+const myName = (): string => { const n = nameEl.value.trim(); try { sessionStorage.setItem('ttp-name', n); } catch { /* ignore */ } return n; };
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
 function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, hostToken?: string): void {
@@ -56,8 +61,11 @@ function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantS
   joined = false;
   net.open();
   let token: string | undefined;
-  try { token = sessionStorage.getItem('ttp-token-' + code) || undefined; } catch { /* storage blocked */ }
-  net.send({ t: 'join', code, name: myName() || undefined, kind, auto: auto || undefined, token: hostToken ?? token });
+  // A stored seat token is only honoured on reload/back-forward: duplicated tabs copy sessionStorage and would otherwise steal each other's seat.
+  const nav = performance.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
+  if (nav && nav.type !== 'navigate') { try { token = sessionStorage.getItem('ttp-token-' + code) || undefined; } catch { /* storage blocked */ } }
+  joinArgs = { code, kind, token: hostToken ?? token };
+  net.send({ t: 'join', code, name: myName() || undefined, kind, auto: auto || undefined, token: joinArgs.token });
   showGame();
 }
 $('host').onclick = async () => {
@@ -82,7 +90,35 @@ function restoreLobby(msg: string): void {
 }
 function showGame(): void {
   $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
-  net.onclose = () => { overlay((o) => { o.append(el('div', 'glyph', '⚡')); const b = el('button', '', '↻'); b.onclick = () => location.reload(); o.append(b); }); };
+  net.onclose = onClosed;
+}
+
+function showDisconnect(reason: string, retrying: boolean): void {
+  overlay((o) => {
+    o.append(el('div', 'glyph', '⚡'));
+    o.append(el('div', '', reason));
+    if (retrying) o.append(el('div', 'small', 'Reconnecting…'));
+    const b = el('button', '', retrying ? 'Retry now' : 'Reload'); b.onclick = () => { if (retrying) reconnect(); else location.reload(); }; o.append(b);
+  });
+}
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+function onClosed(c: number, reason: string): void {
+  const a = closeAction(c, reason);
+  const resumable = joinArgs && (joinArgs.kind === 'spectator' || joinArgs.token);
+  if (a.act === 'reconnect' && joined && resumable && retries < 8) {
+    showDisconnect(a.reason, true);
+    clearTimeout(retryTimer); retryTimer = setTimeout(reconnect, Math.min(500 * 2 ** retries, 8000)); retries++;
+  } else showDisconnect(a.reason + (retries >= 8 ? ' (gave up reconnecting)' : ''), false);
+}
+function reconnect(): void {
+  clearTimeout(retryTimer);
+  if (!joinArgs) return;
+  // Resume with the token the server issued, not the one we first joined with.
+  let token = joinArgs.token;
+  try { token = sessionStorage.getItem('ttp-token-' + joinArgs.code) || token; } catch { /* ignore */ }
+  joined = false;
+  net.close(); net.open(); net.onclose = onClosed;
+  net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined, token });
 }
 
 // ---------- overlay ----------
@@ -138,7 +174,9 @@ function renderEnd(): void {
 net.onmsg = (m: ServerMsg): void => {
   switch (m.t) {
     case 'joined':
-      joined = true; seat = m.spectator ? -1 : m.seat; spectator = m.spectator; code = m.code;
+      joined = true; retries = 0; overlay(null);
+      joinArgs = { code: m.code, kind: m.spectator ? 'spectator' : (joinArgs?.kind === 'agent' || wantKind === 'agent' ? 'agent' : 'human'), token: m.token || joinArgs?.token };
+      seat = m.spectator ? -1 : m.seat; spectator = m.spectator; code = m.code;
       try { sessionStorage.setItem('ttp-token-' + m.code, m.token); } catch { /* ignore */ }
       document.body.dataset.seat = String(seat); document.body.dataset.spectator = spectator ? '1' : '0';
       break;

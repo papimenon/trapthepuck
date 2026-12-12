@@ -20,7 +20,7 @@ describe('client interpolation', () => {
   });
 });
 
-import { exportApi, parseBoot, replayApi, replayPage } from '../src/client/urls';
+import { closeAction, exportApi, parseBoot, replayApi, replayPage } from '../src/client/urls';
 
 describe('client URLs', () => {
   it('uses the server routes for replay and export', () => {
@@ -37,5 +37,17 @@ describe('client URLs', () => {
     expect(parseBoot('?code=ABCD').kind).toBe('human');
     expect(parseBoot('?code=abc').code).toBeNull();
     expect(parseBoot('?view=text').view).toBe('text');
+  });
+  it('?name= is parsed and trimmed to 16 chars', () => {
+    expect(parseBoot('?name=claude2').name).toBe('claude2');
+    expect(parseBoot('?name=' + 'x'.repeat(40)).name).toHaveLength(16);
+    expect(parseBoot('?code=ABCD').name).toBeNull();
+  });
+  it('close codes: 4001/1000 never auto-reconnect, others do, all carry a reason', () => {
+    expect(closeAction(4001, 'Seat reconnected')).toMatchObject({ act: 'stop' });
+    expect(closeAction(4001, '').reason).toMatch(/another tab/);
+    expect(closeAction(1000, 'Match closed')).toEqual({ act: 'stop', reason: 'Match closed' });
+    expect(closeAction(1008, '').act).toBe('reconnect');
+    expect(closeAction(1006, '').reason).toMatch(/1006/);
   });
 });
