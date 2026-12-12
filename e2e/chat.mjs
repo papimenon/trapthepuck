@@ -17,9 +17,12 @@ try {
     const ctx = await browser.newContext({ viewport: vp, hasTouch: vp.width < 500, isMobile: vp.width < 500 });
     const p = await ctx.newPage(); await p.goto(U); await p.fill('#name', name); return p;
   };
-  const host = await open({ width: 1280, height: 800 }, 'Ann');
-  await host.click('#host'); await host.waitForSelector('#overlay .code');
-  const code = (await host.textContent('#overlay .code')).trim();
+  // Host: gets a code but takes no seat (spectator view, no pads/input)
+  const hoster = await open({ width: 1280, height: 800 }, 'Hoster');
+  await hoster.click('#host'); await hoster.waitForSelector('#overlay .code');
+  const code = (await hoster.textContent('#overlay .code')).trim();
+  assert.ok(!(await hoster.isVisible('#chat-input')) && !(await hoster.isVisible('#pads')), 'host holds no player seat');
+  const host = await open({ width: 1280, height: 800 }, 'Ann'); await host.fill('#code', code); await host.click('#join');
   const bob = await open({ width: 1280, height: 800 }, 'Bob'); await bob.fill('#code', code); await bob.click('#join');
   const phone = await open({ width: 390, height: 844 }, 'Cy'); await phone.fill('#code', code); await phone.click('#join');
   const spec = await open({ width: 1280, height: 800 }, 'Spec'); await spec.fill('#code', code); await spec.click('#spectate');
@@ -35,6 +38,10 @@ try {
     assert.ok(await p.isVisible('#chat-log'), 'chat log visible');
   }
   assert.ok(await host.isVisible('#chat-input') && await host.isVisible('#chat-hint'), 'input + hint visible');
+  const split = await host.evaluate(() => { const b = (s) => document.querySelector(s).getBoundingClientRect(); return [b('#chat-log').height, b('#chat-input-area').height]; });
+  assert.ok(Math.abs(split[0] / split[1] - 2) < 0.1, `chat log:input is 2:1, got ${split}`);
+  const seatNames = await host.evaluate(() => document.querySelector('#chat-log').innerText);
+  assert.ok(/Player\d (joined|is back)/.test(seatNames) && !/\bP\d\b/.test(seatNames), 'player labels are PlayerN');
   assert.ok(!(await spec.isVisible('#chat-input')), 'spectator cannot type');
   const pr = await host.evaluate(() => { const a = document.querySelector('#arena-wrap').getBoundingClientRect(), p = document.querySelector('#pads').getBoundingClientRect(); return [a.bottom, p.top, p.bottom, innerHeight]; });
   assert.ok(pr[1] >= pr[0] - 1 && pr[2] <= pr[3], 'pads under arena, inside viewport');

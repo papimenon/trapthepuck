@@ -75,7 +75,7 @@ describe('rope behaviour', () => {
 describe('bar behaviour', () => {
   it('extending a bar pushes the trap away from the corner and keeps contact', () => {
     const s = createSim({ seed: 4, level: 'standard' });
-    stepSim(s, [ev(2, 'A')]); // P3 -> bar at current distance
+    stepSim(s, [ev(2, 'A')]); // Player3 -> bar at current distance
     expect(s.links[2].mode).toBe('bar');
     expect(s.trap).toEqual({ x: 0, y: 0 });
     stepSim(s, [ev(2, 'Bd')]);
@@ -88,7 +88,7 @@ describe('bar behaviour', () => {
     const s = createSim({ seed: 4, level: 'easy' });
     setup(s, { x: 0, y: 0 }, ['rope', 'bar', 'rope'], [0, 0, 0]);
     const L1 = s.links[1].L;
-    stepSim(s, [ev(0, 'Bd')]); // reel P1 rope: trap wants to go up, away from the bar's corner -> bar slides out
+    stepSim(s, [ev(0, 'Bd')]); // reel Player1 rope: trap wants to go up, away from the bar's corner -> bar slides out
     run(s, 120);
     expect(s.trap.y).toBeLessThan(0);
     expect(s.links[1].L).toBeGreaterThan(L1);
@@ -383,7 +383,7 @@ describe('determinism and replay', () => {
 describe('A and bar limits near corners', () => {
   it('bars keep contact when pinned near a corner (distance beyond MAX_L)', () => {
     const s = createSim({ seed: 5, level: 'easy' });
-    // P2 and P3 are bars at the centroid; seat 1 reels P1 in to the 40 floor.
+    // Player2 and Player3 are bars at the centroid; seat 1 reels Player1 in to the 40 floor.
     const base = dist(s.trap, CORNERS[0]);
     s.links[1].mode = 'bar'; s.links[1].L = dist(s.trap, CORNERS[1]);
     s.links[2].mode = 'bar'; s.links[2].L = dist(s.trap, CORNERS[2]);
@@ -412,7 +412,7 @@ describe('A and bar limits near corners', () => {
   });
   it('B never yanks a link that A left outside [40, 560]', () => {
     const s = createSim({ seed: 5, level: 'easy' });
-    s.trap = { x: 0, y: CORNERS[0].y + 36 }; // 36u from P1
+    s.trap = { x: 0, y: CORNERS[0].y + 36 }; // 36u from Player1
     stepSim(s, [ev(0, 'A')]); // bar, L = 36
     const L0 = s.links[0].L;
     expect(L0).toBeLessThan(40);

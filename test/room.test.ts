@@ -145,7 +145,7 @@ describe('rooms and lifecycle', () => {
     const room = makeRoom(), first = peer(), next = peer();
     const member = room.join(first.ws, {})!;
     expect(first.messages[0].t).toBe('joined');
-    expect(first.messages.filter((m) => m.t === 'chat').map((m) => m.m.text)).toEqual(['Work together.', 'P1 joined']);
+    expect(first.messages.filter((m) => m.t === 'chat').map((m) => m.m.text)).toEqual(['Work together.', 'Player1 joined']);
     expect(room.join(next.ws, { token: 'invalid' })).toBeNull();
     expect(room.join(next.ws, { token: member.token })?.seat).toBe(0);
     expect(first.ws.close).toHaveBeenCalledWith(4001, 'Seat reconnected');
@@ -163,7 +163,7 @@ describe('rooms and lifecycle', () => {
     room.abort();
     expect(room.record?.aborted).toBe(true);
     expect(snapshot(replayRound(room.logs[0]))).toEqual(snapshot(room.sim!));
-    expect(room.record?.chat.some((c) => c.text === 'P1 left')).toBe(true);
+    expect(room.record?.chat.some((c) => c.text === 'Player1 left')).toBe(true);
   });
 });
 

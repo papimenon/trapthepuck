@@ -25,7 +25,7 @@ export function exportMarkdown(record: MatchRecord): string {
       ...round.events.map((e) => `| ${e.tick} | P${e.seat + 1} | ${e.kind} |`), '');
   }
   lines.push('## Chat', '', '| Round | Tick | Seat | Name | Text |', '| --- | --- | --- | --- | --- |',
-    ...record.chat.map((c) => `| ${c.round} | ${c.tick} | ${c.system ? 'system' : `P${c.seat + 1}`} | ${md(c.name)} | ${md(c.text)} |`), '');
+    ...record.chat.map((c) => `| ${c.round} | ${c.tick} | ${c.system ? 'system' : `Player${c.seat + 1}`} | ${md(c.name)} | ${md(c.text)} |`), '');
   return lines.join('\n');
 }
 
