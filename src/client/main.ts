@@ -1,5 +1,6 @@
 import type { Snapshot, Level } from '../sim';
 import { CORNERS } from '../sim';
+import { runTimeoutSequence } from './timeout';
 import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, CHAT_BUDGET, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
@@ -83,17 +84,15 @@ function showGame(): void {
   net.onclose = () => { overlay((o) => { o.append(el('div', 'glyph', '⚡')); const b = el('button', '', '↻'); b.onclick = () => location.reload(); o.append(b); }); };
 }
 
-const BETWEEN_S = 3; // mirrors server BETWEEN_MS
-let betweenTimer = 0;
-/** 'Timed out' banner; if another round follows, run the 3-2-1 until the server's `round` message. */
+let cancelTimeout: () => void = () => {};
 function timedOut(next: boolean): void {
-  clearInterval(betweenTimer);
+  cancelTimeout();
   const msg = el('div', 'big', 'Timed out'); msg.style.fontSize = '48px';
-  const n = el('div', 'big', next ? String(BETWEEN_S) : '');
-  overlay((o) => { o.append(msg, n); });
-  if (!next) return;
-  let left = BETWEEN_S;
-  betweenTimer = window.setInterval(() => { left--; if (left <= 0 || phase !== 'between') clearInterval(betweenTimer); else n.textContent = String(left); }, 1000);
+  const n = el('div', 'big', '');
+  cancelTimeout = runTimeoutSequence(next, {
+    timedOut: () => overlay((o) => { o.append(msg, n); }),
+    count: (k) => { n.textContent = String(k); },
+  }, { setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (h) => window.clearTimeout(h as number) });
 }
 
 // ---------- overlay ----------
@@ -163,6 +162,7 @@ net.onmsg = (m: ServerMsg): void => {
       if (m.n <= 0) overlay(null);
       break;
     case 'round':
+      cancelTimeout();
       round = m.round; rounds = m.rounds; level = m.level; phase = 'playing'; buf.length = 0; lastSnap = null;
       fx.winAt = 0; fx.ghost = fx.ripple = null;
       if (myHeld) padB.classList.remove('down');
@@ -178,6 +178,7 @@ net.onmsg = (m: ServerMsg): void => {
       else timedOut(m.round < rounds);
       break;
     case 'matchend':
+      cancelTimeout();
       phase = 'over'; lastMatch = { id: m.id, won: m.result.won, round: m.result.round, timeMs: m.result.timeMs };
       setTimeout(renderEnd, 900); snd.stopLoops(); break;
     case 'err': if (!joined) restoreLobby(m.msg); else if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
