@@ -224,7 +224,8 @@ function onSnap(s: Snapshot, ty: boolean[]): void {
   typing = ty && ty.length === 3 ? ty : [false, false, false];
   if (phase !== 'playing' && s.status === 'playing') { phase = 'playing'; overlay(null); }
   if (prev) {
-    if (Math.hypot(prev.puck.x - s.puck.x, prev.puck.y - s.puck.y) > 1) {
+    if (s.bounces > prev.bounces) snd.sBounce();
+    if (s.jumps > prev.jumps) {
       fx.ghost = { x: prev.puck.x, y: prev.puck.y, t: now }; fx.ripple = { x: s.puck.x, y: s.puck.y, t: now + 350 }; snd.sJump();
     }
     for (let i = 0; i < 3; i++) {
@@ -285,7 +286,7 @@ chatBox.addEventListener('click', (e) => {
 
 // ---------- pads ----------
 const padA = $('pad-A'), padB = $('pad-B');
-const locked = (): boolean => !!lastSnap && level !== 'easy' && lastSnap.driver >= 0 && lastSnap.driver !== seat;
+const locked = (): boolean => !!lastSnap && lastSnap.driver >= 0 && lastSnap.driver !== seat;
 const canPlay = (): boolean => seat >= 0 && !spectator && phase === 'playing';
 /** Sliding 1s window; releases (Bu) always pass so B can never stick, but still count. */
 function pace(release = false): boolean {
@@ -354,7 +355,7 @@ function frame(now: number): void {
 function emptyView(): Snapshot {
   // pre-game: bare triangle with idle links so the arena is not empty
   const d = (i: number): number => Math.hypot(CORNERS[i].x, CORNERS[i].y);
-  return { tick: 0, status: 'playing', trap: { x: 0, y: 0 }, puck: { x: 9999, y: 9999 }, driver: -1, held: [false, false, false], ageA: [-1, -1, -1], ageB: [-1, -1, -1], capture: 0, clockMs: 0, jumpInMs: -1,
+  return { tick: 0, status: 'playing', trap: { x: 0, y: 0 }, puck: { x: 9999, y: 9999 }, driver: -1, held: [false, false, false], ageA: [-1, -1, -1], ageB: [-1, -1, -1], capture: 0, clockMs: 0, jumpInMs: -1, jumps: 0, bounces: 0,
     links: [0, 1, 2].map((i) => ({ mode: 'rope' as const, L: d(i) + 20, dist: d(i), slack: 20, contact: false, strain: false, blockers: [], working: false })) };
 }
 requestAnimationFrame(frame);

@@ -2,7 +2,7 @@ import { readFile, readdir, stat } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { dist, replayRound, TICK_HZ, type RoundLog } from '../src/sim';
-import type { MatchRecord } from '../src/shared/protocol';
+import { migrateLegacyRecord, type MatchRecord } from '../src/shared/protocol';
 import { teamKind, type TeamKind } from '../src/server/leaderboard';
 
 export function gini(values: number[]): number {
@@ -96,7 +96,10 @@ export async function metricsFiles(paths: string[]): Promise<ReturnType<typeof c
   }
   const records: MatchRecord[] = [];
   for (const file of [...new Set(files.map((p) => resolve(p)))]) {
-    const record = JSON.parse(await readFile(file, 'utf8')) as MatchRecord;
+    const raw = JSON.parse(await readFile(file, 'utf8')) as MatchRecord;
+    if (!Array.isArray(raw.rounds)) throw new Error(`Invalid match log: ${file}`);
+    const record = migrateLegacyRecord(raw);
+    if (!record) { console.warn(`Skipped legacy-difficulty match log (cannot be replayed): ${file}`); continue; }
     if (!Array.isArray(record.rounds) || !Array.isArray(record.seats) || !Array.isArray(record.chat) || !record.result) throw new Error(`Invalid match log: ${file}`);
     for (const round of record.rounds) {
       if (!Number.isInteger(round.seed) || !['easy', 'standard', 'hard'].includes(round.level) ||

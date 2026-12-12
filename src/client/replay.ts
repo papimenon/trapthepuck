@@ -3,6 +3,7 @@ import { replayRound, snapshot, TICK_HZ } from '../sim';
 import type { Snapshot } from '../sim';
 import { SEAT_COLORS, SEAT_GLYPHS, type MatchRecord } from '../shared/protocol';
 import { replayApi } from './urls';
+import * as snd from './audio';
 import { DrawView, drawArena, newFx, resizeCanvas } from './render';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -68,6 +69,7 @@ function frame(now: number): void {
     if (i !== lastDrawn) {
       const prev = frames[i - 1];
       if (prev && Math.hypot(prev.puck.x - s.puck.x, prev.puck.y - s.puck.y) > 1 && i - lastDrawn <= 3) { fx.ghost = { x: prev.puck.x, y: prev.puck.y, t: now }; fx.ripple = { x: s.puck.x, y: s.puck.y, t: now }; }
+      if (playing && prev && s.bounces > prev.bounces && i - lastDrawn <= 3) snd.sBounce(); // not while scrubbing
       if (i % 10 === 0) renderChat();
       lastDrawn = i;
     }
@@ -83,3 +85,5 @@ requestAnimationFrame(frame);
 
 const id = new URLSearchParams(location.search).get('id');
 if (id) fetch(replayApi(id)).then((r) => r.json()).then((r) => load(r as MatchRecord)).catch(() => { $('rv-title').textContent = '✗'; });
+
+$('rv-mute').onclick = () => { snd.setMuted(!snd.isMuted()); $('rv-mute').style.opacity = snd.isMuted() ? '.4' : '1'; };
