@@ -3,7 +3,9 @@ import { CORNERS } from '../sim';
 import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, CHAT_BUDGET, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
-import { closeAction, exportApi, parseBoot, replayPage } from './urls';
+import { exportApi, parseBoot, replayPage } from './urls';
+import { Reconnector } from './reconnect';
+import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
 import * as snd from './audio';
 
@@ -25,7 +27,10 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 // ---------- state ----------
 const net = new Net();
 let joinArgs: { code: string; kind: 'human' | 'agent' | 'spectator'; token?: string } | null = null;
-let retries = 0;
+let lastChatId = 0, lastRound = 0, tabChecked = false;
+const inputTimes: number[] = [];
+const INPUT_PACE = 15; // client cap per second, well under the server's 20 inputs/s gameplay cap and 60 msg/s transport cap
+const store = (): Storage | null => { try { return sessionStorage; } catch { return null; } };
 let seat = -1, spectator = false, code = '', joined = false, hosting = false;
 let phase: Phase = 'lobby';
 let level: Level = 'standard';
@@ -56,14 +61,15 @@ const myName = (): string => { const n = nameEl.value.trim(); try { sessionStora
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
 function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, hostToken?: string): void {
+  if (!tabChecked) { void tabReady.then(() => connectAndJoin(c, kind, hostToken)); return; } // never join before ownership is (re)validated
   hosting = !!hostToken;
   code = c.toUpperCase();
   joined = false;
   net.open();
-  let token: string | undefined;
-  // A stored seat token is only honoured on reload/back-forward: duplicated tabs copy sessionStorage and would otherwise steal each other's seat.
-  const nav = performance.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
-  if (nav && nav.type !== 'navigate') { try { token = sessionStorage.getItem('ttp-token-' + code) || undefined; } catch { /* storage blocked */ } }
+  lastChatId = 0; chatLog.replaceChildren(); // a fresh join replays history: drop what a previous identity left behind
+  // A stored seat token is only honoured once tab ownership is verified (see tabs.ts): copied tabs have discarded theirs.
+  const st = store();
+  const token = tabChecked && st ? loadToken(st, code) : undefined;
   joinArgs = { code, kind, token: hostToken ?? token };
   net.send({ t: 'join', code, name: myName() || undefined, kind, auto: auto || undefined, token: joinArgs.token });
   showGame();
@@ -75,7 +81,7 @@ $('host').onclick = async () => {
     connectAndJoin(r.code, 'spectator', r.hostToken);
   } catch { lobbyErr('could not host'); }
 };
-$('quick').onclick = () => { joined = false; hosting = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
+$('quick').onclick = () => { if (!tabChecked) { void tabReady.then(() => $('quick').click()); return; } lastChatId = 0; chatLog.replaceChildren(); joined = false; hosting = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
 $('join').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c); };
 $('spectate').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, 'spectator'); };
 $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('join').click(); });
@@ -98,29 +104,25 @@ function showDisconnect(reason: string, retrying: boolean): void {
     o.append(el('div', 'glyph', '⚡'));
     o.append(el('div', '', reason));
     if (retrying) o.append(el('div', 'small', 'Reconnecting…'));
-    const b = el('button', '', retrying ? 'Retry now' : 'Reload'); b.onclick = () => { if (retrying) reconnect(); else location.reload(); }; o.append(b);
+    const b = el('button', '', retrying ? 'Retry now' : 'Reload'); b.onclick = () => { if (retrying) rc.retryNow(); else location.reload(); }; o.append(b);
   });
 }
-let retryTimer: ReturnType<typeof setTimeout> | undefined;
+const rc = new Reconnector({ connect: () => reconnect() });
 function onClosed(c: number, reason: string): void {
-  const a = closeAction(c, reason);
-  const resumable = joinArgs && (joinArgs.kind === 'spectator' || joinArgs.token);
-  if (a.act === 'reconnect' && joined && resumable && retries < 8) {
-    showDisconnect(a.reason, true);
-    clearTimeout(retryTimer); retryTimer = setTimeout(reconnect, Math.min(500 * 2 ** retries, 8000)); retries++;
-  } else showDisconnect(a.reason + (retries >= 8 ? ' (gave up reconnecting)' : ''), false);
+  if (c === 4001 && joinArgs) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; } // taken over: never reclaim on retry/Reload
+  const resumable = !!joinArgs && (joinArgs.kind === 'spectator' || !!joinArgs.token);
+  const d = rc.onClosed(c, reason, resumable);
+  showDisconnect(d.reason, d.retrying);
 }
 function reconnect(): void {
-  clearTimeout(retryTimer);
   if (!joinArgs) return;
   // Resume with the token the server issued, not the one we first joined with.
-  let token = joinArgs.token;
-  try { token = sessionStorage.getItem('ttp-token-' + joinArgs.code) || token; } catch { /* ignore */ }
+  const st = store();
+  const token = (st && loadToken(st, joinArgs.code)) || joinArgs.token;
   joined = false;
   net.close(); net.open(); net.onclose = onClosed;
   net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined, token });
 }
-
 // ---------- overlay ----------
 const ov = $('overlay');
 function overlay(fill: ((o: HTMLElement) => void) | null): void {
@@ -174,10 +176,11 @@ function renderEnd(): void {
 net.onmsg = (m: ServerMsg): void => {
   switch (m.t) {
     case 'joined':
-      joined = true; retries = 0; overlay(null);
+      joined = true; rc.onJoined(); overlay(null);
       joinArgs = { code: m.code, kind: m.spectator ? 'spectator' : (joinArgs?.kind === 'agent' || wantKind === 'agent' ? 'agent' : 'human'), token: m.token || joinArgs?.token };
       seat = m.spectator ? -1 : m.seat; spectator = m.spectator; code = m.code;
-      try { sessionStorage.setItem('ttp-token-' + m.code, m.token); } catch { /* ignore */ }
+      { const st = store(); if (st) saveToken(st, m.code, m.token); }
+      document.body.dataset.joins = String(Number(document.body.dataset.joins || 0) + 1);
       document.body.dataset.seat = String(seat); document.body.dataset.spectator = spectator ? '1' : '0';
       break;
     case 'lobby':
@@ -190,15 +193,18 @@ net.onmsg = (m: ServerMsg): void => {
       overlay((o) => o.append(el('div', 'big', String(m.n)))); snd.sCount(m.n <= 0);
       if (m.n <= 0) overlay(null);
       break;
-    case 'round':
+    case 'round': {
+      const fresh = m.round !== lastRound; lastRound = m.round;
       round = m.round; rounds = m.rounds; level = m.level; phase = 'playing'; buf.length = 0; lastSnap = null;
       fx.winAt = 0; fx.ghost = fx.ripple = null;
       if (myHeld) padB.classList.remove('down');
       myHeld = false; fx.localHeld = [false, false, false]; // the server starts every round with B released
-      budgetLeft = info?.chatBudget && seat >= 0 ? CHAT_BUDGET : null; updateBudget();
-      overlay(null); break;
+      if (fresh) { budgetLeft = info?.chatBudget && seat >= 0 ? CHAT_BUDGET : null; updateBudget(); } // a reconnect re-sends the same round: keep the displayed budget
+      overlay(null); break; }
     case 'snap': onSnap(m.s, m.typing); break;
-    case 'chat': addChat(m.m); if (m.left !== undefined && seat >= 0 && m.m.seat === seat) { budgetLeft = m.left; updateBudget(); } break;
+    case 'chat':
+      if (m.m.id > 0) { if (m.m.id <= lastChatId) break; lastChatId = m.m.id; } // reconnect replays history
+      addChat(m.m); if (m.left !== undefined && seat >= 0 && m.m.seat === seat) { budgetLeft = m.left; updateBudget(); } break;
     case 'roundend':
       if (m.result === 'won') { fx.winAt = performance.now(); snd.sSnap(); }
       phase = 'between';
@@ -207,7 +213,9 @@ net.onmsg = (m: ServerMsg): void => {
     case 'matchend':
       phase = 'over'; lastMatch = { id: m.id, won: m.result.won, round: m.result.round, timeMs: m.result.timeMs };
       setTimeout(renderEnd, 900); snd.stopLoops(); break;
-    case 'err': if (!joined) restoreLobby(m.msg); else if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
+    case 'err':
+      if (!joined && joinArgs?.token && m.msg === 'Seat token expired' && !joinArgs.kind.startsWith('s')) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined }); break; }
+      if (!joined) restoreLobby(m.msg); else if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
     case 'pong': break;
   }
 };
@@ -282,17 +290,24 @@ chatBox.addEventListener('click', (e) => {
 const padA = $('pad-A'), padB = $('pad-B');
 const locked = (): boolean => !!lastSnap && level !== 'easy' && lastSnap.driver >= 0 && lastSnap.driver !== seat;
 const canPlay = (): boolean => seat >= 0 && !spectator && phase === 'playing';
+/** Sliding 1s window; releases (Bu) always pass so B can never stick, but still count. */
+function pace(release = false): boolean {
+  const t = performance.now();
+  while (inputTimes.length && t - inputTimes[0] >= 1000) inputTimes.shift();
+  if (!release && inputTimes.length >= INPUT_PACE) return false;
+  inputTimes.push(t); return true;
+}
 function pressA(): void {
-  if (!canPlay()) return;
+  if (!canPlay() || !pace()) return;
   net.send({ t: 'in', k: 'A' }); fx.flashA[seat] = performance.now(); snd.sClick();
 }
 function downB(): void {
-  if (!canPlay() || myHeld || locked()) return;
+  if (!canPlay() || myHeld || locked() || !pace()) return;
   myHeld = true; fx.localHeld[seat] = true; padB.classList.add('down'); net.send({ t: 'in', k: 'Bd' }); snd.sClick();
 }
 function upB(): void {
   if (!myHeld) return;
-  myHeld = false; fx.localHeld[seat] = false; padB.classList.remove('down'); net.send({ t: 'in', k: 'Bu' });
+  myHeld = false; fx.localHeld[seat] = false; padB.classList.remove('down'); pace(true); net.send({ t: 'in', k: 'Bu' });
 }
 let lastPtrA = 0;
 padA.addEventListener('pointerdown', (e) => { e.preventDefault(); lastPtrA = performance.now(); padA.classList.add('down'); pressA(); });
@@ -365,4 +380,28 @@ setInterval(() => {
 setInterval(() => net.send({ t: 'ping', c: Date.now() }), 15000);
 
 // ---------- boot ----------
-if (boot.code) connectAndJoin(boot.code);
+// bfcache: drop the lease and sockets on pagehide (keeps the page eligible); on a restore, re-validate ownership before rejoining.
+window.addEventListener('pagehide', () => { rc.dispose(); net.close(); releaseTab(); });
+/** Ownership gate: every join waits for it, so no page ever uses a token before its lease is (re)validated. */
+let tabReady: Promise<void> = Promise.resolve();
+function validateTab(check: Promise<{ copied: boolean }>): Promise<{ copied: boolean }> {
+  tabChecked = false;
+  const r = check.then((v) => {
+    const st = store();
+    if (st) purgeTokens(st, v.copied); // copied tab: drop inherited seats; otherwise just expire old tokens
+    if (v.copied && joinArgs && joinArgs.kind !== 'spectator') joinArgs = { ...joinArgs, token: undefined };
+    tabChecked = true;
+    return v;
+  });
+  tabReady = r.then(() => {});
+  return r;
+}
+window.addEventListener('pageshow', (e) => {
+  if (!e.persisted) return;
+  // EVERY restored page re-acquires its lease, whether or not it had joined (an idle lobby may join later with a stale identity).
+  void validateTab(revalidateTab()).then(({ copied }) => {
+    if (!joinArgs || $('game').classList.contains('hidden')) return;
+    if (copied && joinArgs.kind !== 'spectator') connectAndJoin(joinArgs.code, joinArgs.kind); else reconnect();
+  });
+});
+void validateTab(claimTab()).then(() => { if (boot.code) connectAndJoin(boot.code); });
