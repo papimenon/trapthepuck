@@ -299,10 +299,10 @@ describe('proxy configuration', () => {
       ws.on('open', () => res({})); ws.on('unexpected-response', (_r, resp) => res({ status: resp.statusCode, reason: String(resp.headers['x-reject-reason']) }));
       ws.on('error', () => {});
     });
-    let ok = 0, denied: { status?: number; reason?: string } | undefined;
-    for (let i = 0; i < 400 && !denied; i++) { const r = await open(i % 2 ? '?resume=1' : ''); if (r.status) denied = r; else ok++; }
-    expect(denied).toEqual({ status: 429, reason: 'rate-limit' });
-    expect(ok).toBeLessThanOrEqual(300);
+    for (let i = 0; i < 60; i++) expect(await open('')).toEqual({});
+    for (let i = 0; i < 240; i++) expect(await open('?resume=1')).toEqual({}); // 300 total used
+    expect(await open('?resume=1')).toEqual({ status: 429, reason: 'rate-limit' });
+    expect(await open('')).toEqual({ status: 429, reason: 'rate-limit' });
     expect(lines.some((l) => l.includes('ws reject rate-limit'))).toBe(true);
   });
 
