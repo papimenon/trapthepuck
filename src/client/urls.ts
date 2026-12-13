@@ -21,6 +21,5 @@ export type CloseAction = { act: 'reconnect' | 'stop'; reason: string };
 export function closeAction(code: number, reason: string): CloseAction {
   if (code === 4001) return { act: 'stop', reason: 'This seat was taken over by another tab or window using the same seat token.' };
   if (code === 1000) return { act: 'stop', reason: reason || 'Match closed' };
-  if (code === 1008) return { act: 'stop', reason: reason || 'Message rate exceeded' }; // retrying a rate-limit close only repeats it
   return { act: 'reconnect', reason: reason || `Connection lost (${code})` };
 }

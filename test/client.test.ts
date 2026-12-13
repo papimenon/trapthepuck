@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createSim, snapshot, stepSim } from '../src/sim';
-import { interpSnap } from '../src/client/render';
+import { runTimeoutSequence } from '../src/client/timeout';
+import { borderColor, interpSnap } from '../src/client/render';
 
 describe('client interpolation', () => {
   it('lerps trap and clock between snapshots', () => {
@@ -47,7 +48,6 @@ describe('client URLs', () => {
     expect(closeAction(4001, 'Seat reconnected')).toMatchObject({ act: 'stop' });
     expect(closeAction(4001, '').reason).toMatch(/another tab/);
     expect(closeAction(1000, 'Match closed')).toEqual({ act: 'stop', reason: 'Match closed' });
-    expect(closeAction(1008, '').act).toBe('stop');
     expect(closeAction(1006, '').reason).toMatch(/1006/);
   });
 });
@@ -99,5 +99,50 @@ describe('replay file migration', () => {
     expect(prepareReplayRecord(cur)).toBe(cur);
     expect(() => prepareReplayRecord(null)).toThrow(ReplayRecordError);
     expect(() => prepareReplayRecord({ level: 'easy' })).toThrow(ReplayRecordError);
+  });
+});
+
+describe('triangle border by time left', () => {
+  const base = { ...snapshot(createSim({ seed: 1, level: 'standard' })), tick: 10, status: 'playing' as const };
+  it('is dim, then orange at 30s, then pulsing red at 10s', () => {
+    expect(borderColor({ ...base, clockMs: 31_000 }, 0)).toBe('#2A3140');
+    expect(borderColor({ ...base, clockMs: 30_000 }, 0)).toBe('#FF8A3D');
+    expect(borderColor({ ...base, clockMs: 10_500 }, 0)).toBe('#FF8A3D');
+    const reds = new Set([0, 125, 250, 375].map((ms) => borderColor({ ...base, clockMs: 10_000 }, ms)));
+    expect(reds.size).toBeGreaterThan(1);
+    for (const c of reds) expect(c).toMatch(/^rgba\(255,59,59,/);
+  });
+  it('stays dim before the round starts or after it ends', () => {
+    expect(borderColor(null, 0)).toBe('#2A3140');
+    expect(borderColor({ ...base, tick: 0, clockMs: 0 }, 0)).toBe('#2A3140');
+    expect(borderColor({ ...base, status: 'timeout', clockMs: 0 }, 0)).toBe('#2A3140');
+  });
+});
+
+describe('timeout sequence', () => {
+  const setup = (next: boolean) => {
+    vi.useFakeTimers(); const log: string[] = [];
+    const cancel = runTimeoutSequence(next, { timedOut: () => log.push('timed'), count: (n) => log.push(String(n)) });
+    return { log, cancel };
+  };
+  it('shows Timed out alone for 2s, then 3-2-1', () => {
+    const { log } = setup(true);
+    expect(log).toEqual(['timed']);
+    vi.advanceTimersByTime(1999); expect(log).toEqual(['timed']);
+    vi.advanceTimersByTime(1); expect(log).toEqual(['timed', '3']);
+    vi.advanceTimersByTime(1000); vi.advanceTimersByTime(1000);
+    expect(log).toEqual(['timed', '3', '2', '1']);
+    vi.useRealTimers();
+  });
+  it('final round shows only Timed out', () => {
+    const { log } = setup(false);
+    vi.advanceTimersByTime(10_000); expect(log).toEqual(['timed']);
+    vi.useRealTimers();
+  });
+  it('cancel (round/matchend dismissal) stops pending countdown steps', () => {
+    const { log, cancel } = setup(true);
+    vi.advanceTimersByTime(2500); cancel(); vi.advanceTimersByTime(10_000);
+    expect(log).toEqual(['timed', '3']);
+    vi.useRealTimers();
   });
 });

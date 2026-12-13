@@ -186,16 +186,11 @@ export async function createGameServer(options: ServerOptions = {}) {
   });
   wss.on('connection', (ws: WebSocket) => {
     let room: Room | undefined, seat = -1, isHost = false;
-    const traffic: number[] = [];
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
     ws.on('error', () => {}); // close handles failed transports; do not log frame contents/tokens.
     ws.on('close', () => { alive.delete(ws); room?.leave(ws); });
     ws.on('message', (data, binary) => {
-      const time = now();
-      while (traffic.length && time - traffic[0] >= 1000) traffic.shift();
-      if (traffic.length >= 60) { ws.close(1008, 'Message rate exceeded'); return; }
-      traffic.push(time);
       let decoded: unknown;
       try { if (binary) throw new Error(); decoded = JSON.parse(data.toString()); }
       catch { send(ws, { t: 'err', msg: 'Invalid JSON text message' }); return; }

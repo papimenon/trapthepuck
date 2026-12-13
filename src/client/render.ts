@@ -16,6 +16,15 @@ export interface DrawView {
   snap: Snapshot | null; typing: boolean[]; level: string; now: number; fx: Fx;
 }
 
+export const WARN_MS = 30_000, URGENT_MS = 10_000;
+/** Triangle border colour by time left: dim, orange at 30s, pulsing red at 10s. */
+export function borderColor(s: Snapshot | null, now: number): string {
+  if (!s || s.status !== 'playing' || s.tick <= 0) return '#2A3140';
+  if (s.clockMs <= URGENT_MS) { const k = 0.5 + 0.5 * Math.sin(now / 1000 * Math.PI * 2 * 2); return `rgba(255,59,59,${(0.35 + 0.65 * k).toFixed(3)})`; }
+  if (s.clockMs <= WARN_MS) return '#FF8A3D';
+  return '#2A3140';
+}
+
 const lerp = (a: number, b: number, f: number): number => a + (b - a) * f;
 
 /** Interpolate two snapshots; discrete fields come from whichever side is nearer. */
@@ -69,7 +78,8 @@ export function drawArena(ctx: CanvasRenderingContext2D, W: number, H: number, v
   for (let x = x0; x <= x1; x += 24) for (let y = y0; y <= y1; y += 24) ctx.fillRect(x - 1, y - 1, 2, 2);
 
   // triangle
-  ctx.strokeStyle = '#2A3140'; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+  const bc = borderColor(s, now);
+  ctx.strokeStyle = bc; ctx.lineWidth = bc === '#2A3140' ? 1.5 : 3; ctx.lineJoin = 'round';
   ctx.beginPath();
   ctx.moveTo(CORNERS[0].x, CORNERS[0].y); ctx.lineTo(CORNERS[1].x, CORNERS[1].y); ctx.lineTo(CORNERS[2].x, CORNERS[2].y); ctx.closePath();
   ctx.stroke();

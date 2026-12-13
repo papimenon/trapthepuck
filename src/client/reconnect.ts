@@ -17,7 +17,7 @@ export type CloseDecision = { retrying: boolean; reason: string; gaveUp: boolean
 /**
  * Reconnect policy. The attempt counter is independent of the `joined` flag and is only reset after the
  * connection has stayed healthy for `healthyMs`, so a server that accepts the join and then drops us
- * immediately (1006 loops) still exhausts the budget. 1008 (rate limit) and other terminal closes never retry.
+ * immediately (1006 loops) still exhausts the budget. Terminal closes never retry.
  */
 export class Reconnector {
   attempts = 0;

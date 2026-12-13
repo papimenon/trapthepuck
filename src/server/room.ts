@@ -6,7 +6,7 @@ import {
 } from '../sim';
 import { roundSeed } from '../sim/rng';
 import {
-  CHAT_BUDGET, CHAT_MAX, LEVEL_SCHEME, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
+  CHAT_BUDGET, CHAT_MAX, LEVEL_SCHEME, TIMEOUT_BETWEEN_MS, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
   type ParticipantKind, type ParticipantChange, type Phase, ROUNDS, type SeatInfo, type ServerMsg, cleanText,
 } from '../shared/protocol';
 import { type AiApi, type Bot, type BotFactory, stubBot, viewFor } from './bot';
@@ -19,7 +19,6 @@ export const EMPTY_GRACE_MS = 3000;
 export const INPUT_CAP = 20;
 export const CHAT_GAP_MS = 1000;
 const COUNTDOWN_MS = 3000;
-const BETWEEN_MS = 3000;
 
 export interface RoomOpts { level: Level; quick: boolean; chatBudget: boolean; roundTicks: number; fast?: boolean }
 interface Player {
@@ -279,7 +278,7 @@ export class Room {
       else if (left !== this.countN) { this.countN = left; this.bcast({ t: 'countdown', n: left }); }
       return true;
     }
-    if (this.phase === 'between') { if (now - this.phaseAt >= BETWEEN_MS) this.startRound(now); return true; }
+    if (this.phase === 'between') { if (now - this.phaseAt >= TIMEOUT_BETWEEN_MS) this.startRound(now); return true; }
     const s = this.sim!;
     for (let i = 0; i < 3; i++) {
       const p = this.seats[i];

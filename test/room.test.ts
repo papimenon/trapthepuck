@@ -139,13 +139,21 @@ describe('rooms and lifecycle', () => {
     expect(room.sim?.tick).toBe(60);
   });
 
+  it('waits 2s + 3s after a timeout before the next round', () => {
+    const room = makeRoom({ roundTicks: 60 }); start(room);
+    advance(room, 500); advance(room, 600); expect(room.phase).toBe('between');
+    const endedAt = (room as any).phaseAt as number;
+    vi.setSystemTime(endedAt + 4900); room.update(Date.now()); expect(room.phase).toBe('between');
+    vi.setSystemTime(endedAt + 5000); room.update(Date.now()); expect(room.phase).toBe('playing'); expect(room.round).toBe(2);
+  });
+
   it('ends after three complete default-length timeouts and persists deterministic logs', () => {
     const room = makeRoom(); start(room);
     const finish = vi.fn(); room.onFinish = finish;
     for (let round = 1; round <= 3; round++) {
       for (let i = 0; i < 360; i++) advance(room, 500);
       expect(room.logs[round - 1].ticks).toBe(10800);
-      if (round < 3) advance(room, 3000);
+      if (round < 3) advance(room, 5000);
     }
     expect(room.phase).toBe('over'); expect(finish).toHaveBeenCalledTimes(1);
     expect(room.record?.result).toEqual({ won: false, round: 3, timeMs: 180000 });
@@ -291,7 +299,7 @@ describe('rate limits and chat', () => {
     expect(room.chatFrom(0, 'over budget')).toBe(false);
     room.join(peer().ws, {}); room.join(peer().ws, {}); room.update(Date.now()); advance(room, 3000);
     expect(room.chatFrom(0, 'round one')).toBe(true);
-    advance(room, 500); advance(room, 500); advance(room, 3000);
+    advance(room, 500); advance(room, 500); advance(room, 5000);
     expect(room.round).toBe(2); expect(room.seats[0]?.roundChats).toBe(0);
     expect(room.chat.some((m) => m.text === 'chat 0')).toBe(true);
   });

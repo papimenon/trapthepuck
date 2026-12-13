@@ -1,5 +1,6 @@
 import type { Snapshot, Level } from '../sim';
 import { CORNERS } from '../sim';
+import { runTimeoutSequence } from './timeout';
 import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
@@ -124,6 +125,17 @@ function reconnect(): void {
   net.close(); net.open(); net.onclose = onClosed;
   net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined, token });
 }
+let cancelTimeout: () => void = () => {};
+function timedOut(next: boolean): void {
+  cancelTimeout();
+  const msg = el('div', 'big', 'Timed out'); msg.style.fontSize = '48px';
+  const n = el('div', 'big', '');
+  cancelTimeout = runTimeoutSequence(next, {
+    timedOut: () => overlay((o) => { o.append(msg, n); }),
+    count: (k) => { n.textContent = String(k); },
+  }, { setTimeout: (f, ms) => window.setTimeout(f, ms), clearTimeout: (h) => window.clearTimeout(h as number) });
+}
+
 // ---------- overlay ----------
 const ov = $('overlay');
 function overlay(fill: ((o: HTMLElement) => void) | null): void {
@@ -195,6 +207,7 @@ net.onmsg = (m: ServerMsg): void => {
       if (m.n <= 0) overlay(null);
       break;
     case 'round': {
+      cancelTimeout();
       round = m.round; rounds = m.rounds; level = m.level; phase = 'playing'; buf.length = 0; lastSnap = null;
       fx.winAt = 0; fx.ghost = fx.ripple = null;
       if (myHeld) padB.classList.remove('down');
@@ -207,9 +220,11 @@ net.onmsg = (m: ServerMsg): void => {
     case 'roundend':
       if (m.result === 'won') { fx.winAt = performance.now(); snd.sSnap(); }
       phase = 'between';
-      overlay((o) => o.append(el('div', 'glyph', m.result === 'won' ? '✓' : '⌛')));
+      if (m.result === 'won') overlay((o) => o.append(el('div', 'glyph', '✓')));
+      else timedOut(m.round < rounds);
       break;
     case 'matchend':
+      cancelTimeout();
       phase = 'over'; lastMatch = { id: m.id, won: m.result.won, round: m.result.round, timeMs: m.result.timeMs };
       setTimeout(renderEnd, 900); snd.stopLoops(); break;
     case 'err':

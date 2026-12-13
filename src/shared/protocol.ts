@@ -7,6 +7,9 @@ export const SEAT_PLACES = ['top', 'bottom right', 'bottom left'] as const;
 export const ROUNDS = 3;
 export const CHAT_MAX = 280;
 export const CHAT_BUDGET = 12;
+/** After a round timeout: "Timed out" alone, then an N-1 countdown; the server waits for both before the next round. */
+export const TIMED_OUT_MS = 2000, NEXT_ROUND_COUNT_S = 3;
+export const TIMEOUT_BETWEEN_MS = TIMED_OUT_MS + NEXT_ROUND_COUNT_S * 1000;
 export const NAME_MAX = 16;
 export const INSTRUCTION = 'Work together.';
 

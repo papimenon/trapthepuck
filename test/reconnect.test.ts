@@ -51,8 +51,8 @@ describe('Reconnector', () => {
     vi.advanceTimersByTime(HEALTHY_MS - 1000); rc.onClosed(1006, '', true);
     vi.advanceTimersByTime(5000); expect(rc.attempts).toBe(2);
   });
-  it('does not retry 1008, 4001, 1000, or non-resumable joins', () => {
-    for (const code of [1008, 4001, 1000]) {
+  it('does not retry 4001, 1000, or non-resumable joins', () => {
+    for (const code of [4001, 1000]) {
       const { rc, sockets } = harness();
       expect(rc.onClosed(code, '', true).retrying).toBe(false);
       vi.advanceTimersByTime(60_000); expect(sockets.length).toBe(0);
@@ -60,11 +60,6 @@ describe('Reconnector', () => {
     const { rc, sockets } = harness();
     expect(rc.onClosed(1006, '', false).retrying).toBe(false);
     vi.advanceTimersByTime(60_000); expect(sockets.length).toBe(0);
-  });
-  it('repeated 1008 disconnects never loop', () => {
-    const { rc, sockets } = harness();
-    for (let i = 0; i < 20; i++) { rc.onJoined(); rc.onClosed(1008, 'Message rate exceeded', true); vi.advanceTimersByTime(10_000); }
-    expect(sockets.length).toBe(0);
   });
   it('retryNow connects immediately and cancels the pending timer', () => {
     const { rc, sockets } = harness();
