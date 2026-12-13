@@ -4,10 +4,10 @@ import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isIP, type AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { TICK_HZ } from '../sim';
+import { TICK_HZ, type Level } from '../sim';
 import type { BotFactory } from './bot';
 import { exportCsv, exportMarkdown } from './exports';
-import { leaderboard, type TeamKind } from './leaderboard';
+import { leaderboardOverview, type TeamKind } from './leaderboard';
 import { Room, send } from './room';
 import { Rooms } from './rooms';
 import { MatchStore, MATCH_ID } from './store';
@@ -136,7 +136,7 @@ export async function createGameServer(options: ServerOptions = {}) {
       const difficulty = url.searchParams.get('difficulty') || 'all';
       if (!['all', 'human', 'agent', 'mixed'].includes(kind) || (difficulty !== 'all' && !isLevel(difficulty))) throw new HttpError(400, 'Invalid leaderboard filter');
       await store.flush();
-      json(res, 200, { entries: leaderboard(store.records.values(), kind as TeamKind | 'all', difficulty) }); return;
+      json(res, 200, leaderboardOverview(store.records.values(), kind as TeamKind | 'all', difficulty as Level | 'all')); return;
     }
     const lobby = /^\/api\/rooms\/([a-z]{4})$/i.exec(path);
     if (lobby) {

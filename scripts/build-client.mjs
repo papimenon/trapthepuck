@@ -12,7 +12,7 @@ export async function copyPublic() {
 }
 export function clientOptions() {
   return {
-    entryPoints: { app: resolve(root, 'src/client/main.ts'), 'replay/replay': resolve(root, 'src/client/replay.ts') },
+    entryPoints: { app: resolve(root, 'src/client/main.ts'), leaderboard: resolve(root, 'src/client/leaderboard.ts'), 'replay/replay': resolve(root, 'src/client/replay.ts') },
     outdir: out, bundle: true, platform: 'browser', format: 'esm', target: 'es2022',
     minify: process.argv.includes('--min'), logLevel: 'info',
   };
