@@ -102,7 +102,10 @@ export class Room {
       const p = this.seats[i]!;
       const previous = p.ws;
       // A rejoin inside the grace period is invisible: the 'left' was never announced, so neither is 'back'.
-      const silent = p.leftAt !== null;
+      // Flush an expired pending 'left' first so the decision below sees the true announced state.
+      this.flushLeft(now);
+      // Silent if the old socket was never seen to leave (replacement beat its close event) or its 'left' is still pending.
+      const silent = !!previous || p.leftAt !== null;
       p.ws = ws; p.emptySince = null; p.leftAt = null;
       if (ws.readyState === 1) this.hadConnectedPlayer = true;
       if (previous && previous !== ws) previous.close(4001, 'Seat reconnected');

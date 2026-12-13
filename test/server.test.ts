@@ -291,6 +291,30 @@ describe('proxy configuration', () => {
     await expect(resume()).resolves.toBeUndefined();
   });
 
+  it('caps total upgrades per IP across normal and resume pools, with a reject-reason header', async () => {
+    const lines: string[] = [];
+    await restart({ log: (l) => lines.push(l) });
+    const open = (q: string) => new Promise<{ status?: number; reason?: string }>((res) => {
+      const ws = new WebSocket(base.replace('http', 'ws') + '/ws' + q); sockets.push(ws);
+      ws.on('open', () => res({})); ws.on('unexpected-response', (_r, resp) => res({ status: resp.statusCode, reason: String(resp.headers['x-reject-reason']) }));
+      ws.on('error', () => {});
+    });
+    let ok = 0, denied: { status?: number; reason?: string } | undefined;
+    for (let i = 0; i < 400 && !denied; i++) { const r = await open(i % 2 ? '?resume=1' : ''); if (r.status) denied = r; else ok++; }
+    expect(denied).toEqual({ status: 429, reason: 'rate-limit' });
+    expect(ok).toBeLessThanOrEqual(300);
+    expect(lines.some((l) => l.includes('ws reject rate-limit'))).toBe(true);
+  });
+
+  it('never logs peer-controlled close reasons', async () => {
+    const lines: string[] = [];
+    await restart({ log: (l) => lines.push(l) });
+    const c = await client(); const closed = once(c.ws, 'close');
+    c.ws.close(4000, 'SECRET-SEAT-TOKEN'); await closed;
+    await vi.waitFor(() => expect(lines.some((l) => l.includes('ws close code=4000'))).toBe(true));
+    expect(lines.join('\n')).not.toContain('SECRET-SEAT-TOKEN');
+  });
+
   it.each(['prefix', 'invalid'])('does not allow %s forwarded addresses to bypass limits', async (kind) => {
     await restart({ trustProxy: true });
     for (let i = 0; i <= 20; i++) {

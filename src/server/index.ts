@@ -96,7 +96,7 @@ export async function createGameServer(options: ServerOptions = {}) {
   const requests = new RateLimit(120, 60_000), creates = new RateLimit(20, 60_000), connections = new RateLimit(60, 60_000);
   // Reconnects (client adds ?resume=1) get their own, larger budget so flaky-network retries never fail as 'connection lost'.
   // The flag is client-asserted (the seat token only arrives after the upgrade), so it is bounded, not trusted.
-  const resumes = new RateLimit(300, 60_000);
+  const resumes = new RateLimit(300, 60_000), upgradesTotal = new RateLimit(300, 60_000);
   const log = options.log ?? ((line: string) => console.log(line));
   const publicOrigin = options.publicOrigin ? new URL(options.publicOrigin).origin : undefined;
   const trustProxy = options.trustProxy ?? ['1', 'true'].includes(process.env.TRUST_PROXY ?? '');
@@ -187,7 +187,8 @@ export async function createGameServer(options: ServerOptions = {}) {
       socket.end(`HTTP/1.1 ${status}\r\nX-Reject-Reason: ${why}\r\nConnection: close\r\n\r\n`);
     };
     if (!['/', '/ws'].includes(path) || !originAllowed(req, publicOrigin)) { reject('403 Forbidden', 'forbidden'); return; }
-    if (!(resume ? resumes : connections).allow(clientIp(req, trustProxy), Date.now())) { reject('429 Too Many Requests', 'rate-limit'); return; }
+    const ipKey = clientIp(req, trustProxy), at = Date.now();
+    if (!(resume ? resumes : connections).allow(ipKey, at) || !upgradesTotal.allow(ipKey, at)) { reject('429 Too Many Requests', 'rate-limit'); return; }
     if (wss.clients.size >= 3000) { reject('503 Service Unavailable', 'capacity'); return; }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
@@ -196,10 +197,11 @@ export async function createGameServer(options: ServerOptions = {}) {
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
     ws.on('error', () => {}); // close handles failed transports; do not log frame contents/tokens.
-    ws.on('close', (code, reason) => {
+    ws.on('close', (code) => {
       alive.delete(ws); room?.leave(ws);
       const by = closeCause.get(ws) ?? (code === 4001 ? 'server:seat-reconnected' : 'client-or-network');
-      log(`ws close code=${code} reason=${JSON.stringify(reason.toString().slice(0, 60))} by=${by} room=${room?.code ?? '-'} seat=${seat}`);
+      // Close reasons are peer-controlled (could carry a seat token): never log them.
+      log(`ws close code=${code} by=${by} room=${room?.code ?? '-'} seat=${seat}`);
     });
     ws.on('message', (data, binary) => {
       let decoded: unknown;

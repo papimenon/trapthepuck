@@ -90,6 +90,7 @@ $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === '
 
 /** A join that the server rejected: drop the socket and bring the join controls back. */
 function restoreLobby(msg: string): void {
+  cancelDisconnect();
   net.close();
   net.onclose = () => {};
   overlay(null);
@@ -123,13 +124,14 @@ function onClosed(c: number, reason: string): void {
   else showDisconnect(d.reason, false);
 }
 // ---------- liveness ----------
-const PING_MS = 10_000, STALE_MS = 20_000;
+const PING_MS = 5000, STALE_MS = 20_000, CONNECT_MS = 10_000;
 /** Reconnect now if the socket is gone or silent too long (backgrounded tabs and sleeping laptops stall timers). */
 function checkLive(): void {
-  if (!joinArgs || terminal || !net.ws || net.ws.readyState === 0) return; // no ws: back at the lobby, nothing to resume
-  if (net.ws?.readyState !== 1 || Date.now() - net.lastMsgAt > STALE_MS) rc.retryNow();
+  if (!joinArgs || terminal || !net.ws) return; // no ws: back at the lobby, nothing to resume
+  if (net.ws.readyState === 0) { if (Date.now() - net.lastMsgAt > CONNECT_MS) rc.retryNow(); return; } // CONNECTING stuck too long
+  if (net.ws.readyState !== 1 || Date.now() - net.lastMsgAt > STALE_MS) rc.retryNow();
 }
-window.setInterval(() => { if (net.ws?.readyState === 1 && joined) net.send({ t: 'ping', c: Date.now() }); }, PING_MS);
+window.setInterval(() => { checkLive(); if (!terminal && net.ws?.readyState === 1 && joined) net.send({ t: 'ping', c: Date.now() }); }, PING_MS);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkLive(); });
 window.addEventListener('online', checkLive);
 function reconnect(): void {
@@ -407,7 +409,6 @@ setInterval(() => {
   mirror.textContent = stateText(st);
   mirror.dataset.state = JSON.stringify(stateJson(st));
 }, 100);
-setInterval(() => net.send({ t: 'ping', c: Date.now() }), 15000);
 
 // ---------- boot ----------
 // bfcache: drop the lease and sockets on pagehide (keeps the page eligible); on a restore, re-validate ownership before rejoining.
