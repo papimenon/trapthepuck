@@ -12,8 +12,12 @@ const round2 = (n: number): number => Math.round(n * 100) / 100;
 /** Minimum bar for a conversation to count at all: >= 3 real messages and >= 2 distinct participants. */
 export const MIN_MESSAGES = 3;
 
+/** Persisted logs are untrusted-ish: skip entries that are not well-formed chat messages instead of throwing. */
+const valid = (m: unknown): m is ChatMsg => !!m && typeof m === 'object' && typeof (m as ChatMsg).text === 'string' &&
+  Number.isInteger((m as ChatMsg).seat) && typeof (m as ChatMsg).name === 'string';
+
 export function scoreConversation(chat: readonly ChatMsg[]): ConversationScore {
-  const real = chat.filter((m) => !m.system && m.seat >= 0 && norm(m.text).length > 0);
+  const real = chat.filter((m) => valid(m) && !m.system && m.seat >= 0 && norm(m.text).length > 0);
   if (real.length === 0) return ZERO;
   // Spam: a speaker repeating text they already said (normalized) adds nothing.
   const seen = new Set<string>();
@@ -49,7 +53,7 @@ export function scoreConversation(chat: readonly ChatMsg[]): ConversationScore {
 
 export interface Snippet { name: string; text: string }
 export function snippet(chat: readonly ChatMsg[], max = 3, width = 140): Snippet[] {
-  return chat.filter((m) => !m.system && m.seat >= 0 && norm(m.text).length > 0)
+  return chat.filter((m) => valid(m) && !m.system && m.seat >= 0 && norm(m.text).length > 0)
     .slice().sort((a, b) => b.text.length - a.text.length || a.id - b.id).slice(0, max)
     .sort((a, b) => a.id - b.id)
     .map((m) => ({ name: m.name, text: norm(m.text).length > width ? norm(m.text).slice(0, width - 1) + '…' : norm(m.text) }));

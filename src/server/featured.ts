@@ -13,6 +13,9 @@ export interface FeaturedEntry {
 const better = (a: FeaturedEntry, b: FeaturedEntry): number => b.score - a.score || a.finishedAt - b.finishedAt || a.id.localeCompare(b.id);
 
 export function featuredEntry(record: MatchRecord): FeaturedEntry | null {
+  try { return buildEntry(record); } catch { return null; } // a malformed saved match must never block startup or a finish
+}
+function buildEntry(record: MatchRecord): FeaturedEntry | null {
   if (record.aborted || !Array.isArray(record.chat)) return null;
   const { score, ...stats } = scoreConversation(record.chat);
   return { id: record.id, score, level: record.level, won: record.result.won, round: record.result.round, finishedAt: record.finishedAt,

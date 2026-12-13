@@ -146,6 +146,39 @@ describe('FeaturedStore', () => {
   });
 });
 
+describe('malformed saved matches', () => {
+  let root: string;
+  beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'puck-feat-bad-')); });
+  afterEach(() => rm(root, { recursive: true, force: true }));
+  const bad = (i: number, patch: Record<string, unknown>) => ({ ...rec(id(i), []), ...patch }) as unknown as MatchRecord;
+
+  it('FeaturedStore.load / consider skip malformed records and keep healthy ones', async () => {
+    const healthy = [rec(id(1), talk(6), { finishedAt: 1 }), rec(id(2), talk(8), { finishedAt: 2 })];
+    const malformed = [bad(10, { chat: [null] }), bad(11, { chat: [msg(0, 12345 as unknown as string), msg(1, 'x')] }),
+      bad(12, { participants: [null] }), bad(13, { chat: [undefined, 'str', 7] })];
+    const s = new FeaturedStore(root);
+    await s.load([...healthy, ...malformed]);
+    await s.flush();
+    expect(s.entries.map((e) => e.id)).toEqual(expect.arrayContaining([id(1), id(2)]));
+    expect(s.entries.map((e) => e.id)).not.toContain(id(12));
+    expect(() => s.consider(bad(14, { chat: [null] }))).not.toThrow();
+  });
+  it('createGameServer starts with a valid index plus malformed matches; healthy matches stay featured', async () => {
+    const data = join(root, 'data');
+    const seed = new FeaturedStore(data);
+    const healthy = [rec(id(1), talk(6), { finishedAt: 1 }), rec(id(2), talk(8), { finishedAt: 2 })];
+    await seed.load(healthy); await seed.flush();
+    const files: MatchRecord[] = [...healthy, bad(10, { chat: [null] }), bad(11, { chat: [msg(0, 12345 as unknown as string)] }), bad(12, { participants: [null] })];
+    await Promise.all(files.map((r) => writeFile(join(data, `${r.id}.json`), JSON.stringify(r))));
+    const app = await createGameServer({ dataDir: data, staticDir: join(root, 's'), autoTick: false });
+    try {
+      expect(app.featured.entries.map((e) => e.id)).toEqual(expect.arrayContaining([id(1), id(2)]));
+      const base = `http://127.0.0.1:${(await app.listen(0)).port}`;
+      expect((await fetch(base + '/api/featured-replays')).status).toBe(200);
+    } finally { await app.close(); }
+  });
+});
+
 describe('GET /api/featured-replays', () => {
   let root: string, app: Awaited<ReturnType<typeof createGameServer>>, base: string;
   beforeEach(async () => {
