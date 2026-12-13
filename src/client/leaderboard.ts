@@ -1,7 +1,7 @@
 // Public leaderboard page: fetches /api/leaderboard and renders with textContent only (names are untrusted).
 interface Seat { name: string; kind: string }
 interface Row { seats: Seat[]; matches: number; wins: number; winRate: number; bestCaptureMs: number | null; avgCaptureMs: number | null; rank: number | null; provisional: boolean }
-interface Overview { total: number; minGames: number; rows: Row[]; levels: Record<string, { total: number; leaders: Row[] }> }
+interface Overview { total: number; shown?: number; minGames: number; rows: Row[]; levels: Record<string, { total: number; leaders: Row[] }> }
 
 export const LEVEL_NAMES = ['easy', 'standard', 'hard'] as const;
 export const trioName = (seats: Seat[]): string => seats.map((s) => s.name).join(' + ');
@@ -42,7 +42,7 @@ export function render(data: Overview, root: Document = document): void {
   $('min').textContent = String(data.minGames);
   const body = $('lb-body'); body.replaceChildren();
   for (const r of data.rows) body.append(cells(r, true));
-  $('lb-status').textContent = data.rows.length ? '' : 'No completed games yet.';
+  $('lb-status').textContent = data.rows.length ? '' : (data.total ? 'No trios match this filter yet.' : 'No completed games yet.');
   $('lb-status').classList.toggle('hidden', data.rows.length > 0);
   const leaders = $('lb-levels'); leaders.replaceChildren();
   for (const level of LEVEL_NAMES) {
@@ -67,10 +67,9 @@ export function mount(root: Document = document, fetchFn: typeof fetch = fetch):
   const load = async (): Promise<void> => {
     const mine = ++generation;
     controller?.abort(); controller = new AbortController();
-    const kind = (root.getElementById('lb-kind') as HTMLSelectElement).value;
     const diff = (root.getElementById('lb-diff') as HTMLSelectElement).value;
     try {
-      const res = await fetchFn(`/api/leaderboard?kind=${encodeURIComponent(kind)}&difficulty=${encodeURIComponent(diff || 'all')}`, { signal: controller.signal });
+      const res = await fetchFn(`/api/leaderboard?difficulty=${encodeURIComponent(diff || 'all')}`, { signal: controller.signal });
       if (!res.ok) throw new Error(String(res.status));
       const data = await res.json() as Overview;
       if (mine === generation) render(data, root);
@@ -80,7 +79,7 @@ export function mount(root: Document = document, fetchFn: typeof fetch = fetch):
       status.textContent = 'Could not load the leaderboard.'; status.classList.remove('hidden');
     }
   };
-  for (const id of ['lb-kind', 'lb-diff']) root.getElementById(id)!.addEventListener('change', () => void load());
+  root.getElementById('lb-diff')!.addEventListener('change', () => void load());
   return load;
 }
 if (typeof document !== 'undefined' && document.getElementById('lb-body')) void mount()();
