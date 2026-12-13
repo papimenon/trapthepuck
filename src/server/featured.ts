@@ -1,0 +1,72 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { MatchRecord, ParticipantKind } from '../shared/protocol';
+import { scoreConversation, snippet, type ConversationScore, type Snippet } from './conversation';
+import { roster } from './leaderboard';
+
+export const FEATURED_SIZE = 5;
+export interface FeaturedEntry {
+  id: string; score: number; level: MatchRecord['level']; won: boolean; round: number; finishedAt: number;
+  players: { name: string; kind: ParticipantKind }[]; stats: Omit<ConversationScore, 'score'>; snippet: Snippet[];
+}
+/** Higher score first; ties go to the earlier game, then id, so ordering is total and deterministic. */
+const better = (a: FeaturedEntry, b: FeaturedEntry): number => b.score - a.score || a.finishedAt - b.finishedAt || a.id.localeCompare(b.id);
+
+export function featuredEntry(record: MatchRecord): FeaturedEntry | null {
+  if (record.aborted || !Array.isArray(record.chat)) return null;
+  const { score, ...stats } = scoreConversation(record.chat);
+  if (score <= 0) return null;
+  return { id: record.id, score, level: record.level, won: record.result.won, round: record.result.round, finishedAt: record.finishedAt,
+    players: roster(record).map((p) => ({ name: p.name, kind: p.kind })), stats, snippet: snippet(record.chat) };
+}
+
+/** Top-N leaderboard persisted to <dataDir>/featured/top.json (a subfolder, so match-log scanners of the data dir never see it). */
+export class FeaturedStore {
+  private list: FeaturedEntry[] = [];
+  private chain: Promise<void> = Promise.resolve();
+  private file: string;
+  constructor(private directory: string) { this.file = join(directory, 'featured', 'top.json'); }
+
+  get entries(): readonly FeaturedEntry[] { return this.list; }
+
+  /** Load from disk; if no file exists yet, backfill from already-stored matches. */
+  async load(existing: Iterable<MatchRecord>): Promise<void> {
+    let raw: string | undefined;
+    try { raw = await readFile(this.file, 'utf8'); } catch { /* absent */ }
+    if (raw !== undefined) {
+      try {
+        const parsed = JSON.parse(raw) as { entries?: unknown };
+        if (!Array.isArray(parsed.entries)) throw new Error('bad');
+        this.list = (parsed.entries as FeaturedEntry[])
+          .filter((e) => e && typeof e.id === 'string' && Number.isFinite(e.score) && Array.isArray(e.snippet) && Array.isArray(e.players))
+          .sort(better).slice(0, FEATURED_SIZE);
+        return;
+      } catch { console.warn('Ignored invalid featured/top.json; rebuilding'); }
+    }
+    for (const record of existing) this.consider(record, false);
+    await this.persist();
+  }
+
+  /** Synchronous in-memory update (so concurrent finishes cannot interleave); writes are serialized after. */
+  consider(record: MatchRecord, persist = true): boolean {
+    const entry = featuredEntry(record);
+    if (!entry || this.list.some((e) => e.id === entry.id)) return false;
+    if (this.list.length >= FEATURED_SIZE && better(entry, this.list[this.list.length - 1]) >= 0) return false;
+    this.list = [...this.list, entry].sort(better).slice(0, FEATURED_SIZE);
+    if (persist) void this.persist();
+    return true;
+  }
+
+  persist(): Promise<void> {
+    const run = async () => {
+      await mkdir(join(this.directory, 'featured'), { recursive: true, mode: 0o700 });
+      const tmp = `${this.file}.tmp`;
+      await writeFile(tmp, JSON.stringify({ entries: this.list }, null, 2) + '\n', { mode: 0o600 });
+      await rename(tmp, this.file);
+    };
+    // Each write snapshots the state current at write time, so the last write always wins with the newest list.
+    this.chain = this.chain.then(run).catch(() => { console.error('Featured replays persistence failed'); });
+    return this.chain;
+  }
+  flush(): Promise<void> { return this.chain; }
+}

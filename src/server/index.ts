@@ -6,6 +6,7 @@ import { isIP, type AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { TICK_HZ } from '../sim';
 import type { BotFactory } from './bot';
+import { FeaturedStore } from './featured';
 import { exportCsv, exportMarkdown } from './exports';
 import { leaderboard, type TeamKind } from './leaderboard';
 import { Room, send } from './room';
@@ -91,7 +92,9 @@ export async function createGameServer(options: ServerOptions = {}) {
   const now = options.now ?? Date.now;
   const store = new MatchStore(resolve(options.dataDir ?? 'data'));
   await store.load();
-  const rooms = new Rooms(store, now, options.roundTicks, options.botFactory);
+  const featured = new FeaturedStore(store.directory);
+  await featured.load(store.records.values());
+  const rooms = new Rooms(store, now, options.roundTicks, options.botFactory, (record) => { featured.consider(record); });
   const staticDir = resolve(options.staticDir ?? 'dist/public'), publicDir = resolve(options.publicDir ?? 'public');
   const requests = new RateLimit(120, 60_000), creates = new RateLimit(20, 60_000), connections = new RateLimit(60, 60_000);
   const publicOrigin = options.publicOrigin ? new URL(options.publicOrigin).origin : undefined;
@@ -138,6 +141,7 @@ export async function createGameServer(options: ServerOptions = {}) {
       await store.flush();
       json(res, 200, { entries: leaderboard(store.records.values(), kind as TeamKind | 'all', difficulty) }); return;
     }
+    if (path === '/api/featured-replays') { json(res, 200, { entries: featured.entries.map((e, i) => ({ rank: i + 1, ...e })) }); return; }
     const lobby = /^\/api\/rooms\/([a-z]{4})$/i.exec(path);
     if (lobby) {
       const room = rooms.get(lobby[1]);
@@ -233,7 +237,7 @@ export async function createGameServer(options: ServerOptions = {}) {
   timer?.unref(); heartbeat.unref();
   let closed = false;
   return {
-    server, wss, rooms, store,
+    server, wss, rooms, store, featured,
     async listen(port = 3000, host = '127.0.0.1'): Promise<AddressInfo> {
       await new Promise<void>((done, reject) => {
         server.once('error', reject);
@@ -248,7 +252,7 @@ export async function createGameServer(options: ServerOptions = {}) {
       for (const ws of wss.clients) ws.terminate();
       await new Promise<void>((done) => wss.close(() => done()));
       if (server.listening) await new Promise<void>((done, reject) => server.close((error) => error ? reject(error) : done()));
-      await store.flush();
+      await store.flush(); await featured.flush();
     },
   };
 }
