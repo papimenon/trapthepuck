@@ -34,7 +34,7 @@ async function client(headers: Record<string, string> = {}) {
   } };
 }
 const post = (payload: unknown = {}, path = '/api/matches', headers: Record<string, string> = {}) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
-const record = (): MatchRecord => ({ levelScheme: 2, id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
+const record = (): MatchRecord => ({ levelScheme: 3, id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
   seats: [0, 1, 2].map((i) => ({ name: i === 0 ? '=SUM(1,2)' : 'Player', kind: 'human' })),
   rounds: [{ round: 1, seed: 42, level: 'standard', ticks: 60, roundTicks: 60, events: [{ tick: 0, seat: 0, kind: 'A' }], result: 'timeout' }],
   chat: [{ id: 1, tick: 12, round: 1, seat: 0, kind: 'human', name: '<b>x</b>', text: '<script>alert(1)</script> [go](javascript:evil)' }],
@@ -339,9 +339,9 @@ describe('persistence, exports and leaderboard endpoints', () => {
     await writeFile(join(dir, 'cccccccccccc.json'), JSON.stringify(legacy('cccccccccccc', 'hard')));
     await writeFile(join(dir, 'dddddddddddd.json'), JSON.stringify({ ...record(), id: 'dddddddddddd', level: 'standard' })); // current scheme keeps 'standard'
     const store = new MatchStore(dir); await store.load();
-    expect(store.records.get('aaaaaaaaaaaa')).toMatchObject({ level: 'easy', levelScheme: 2, rounds: [{ level: 'easy' }] });
+    expect(store.records.get('aaaaaaaaaaaa')).toMatchObject({ level: 'easy', levelScheme: 3, rounds: [{ level: 'easy' }] });
     expect(store.records.has('bbbbbbbbbbbb')).toBe(false); expect(store.records.has('cccccccccccc')).toBe(false);
-    expect(store.records.get('dddddddddddd')).toMatchObject({ level: 'standard', levelScheme: 2 });
+    expect(store.records.get('dddddddddddd')).toMatchObject({ level: 'standard', levelScheme: 3 });
   });
 
   it('returns replay JSON, Markdown and CSV with safely encoded user content', async () => {

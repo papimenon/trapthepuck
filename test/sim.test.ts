@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BOUNCE_JITTER, CORNERS, EDGES, EPS, InputEvent, JUMP_TICKS, PUCK_MARGIN, PUCK_SPEED, ROUND_TICKS, SimState, TAP_TICKS, TICK_HZ, TRAP_R, Vec, createSim, dist,
+  BOUNCE_JITTER, CORNERS, EDGES, EPS, InputEvent, JUMP_TICKS, JUMP_TICKS_V2, PUCK_MARGIN, PUCK_SPEED, ROUND_TICKS, SimState, TAP_TICKS, TICK_HZ, TRAP_R, Vec, createSim, dist,
   edgeClearance, freeDirections, replayRound, rngNext, snapshot, stepSim,
 } from '../src/sim';
 
+import { migrateLegacyRecord, type MatchRecord } from '../src/shared/protocol';
 const ev = (seat: number, kind: InputEvent['kind'], tick = 0): InputEvent => ({ tick, seat, kind });
 const run = (s: SimState, n: number, events: InputEvent[] = []): void => { for (let i = 0; i < n; i++) stepSim(s, events); };
 /** Put the trap somewhere and make every link a taut rope/bar (slack given) at that position. */
@@ -318,8 +319,8 @@ describe('capture and puck', () => {
     expect(s.puck).toEqual(p);
     expect(snapshot(s)).toMatchObject({ jumpInMs: -1, jumps: 0, bounces: 0 });
   });
-  it('standard: puck teleports every 10 s to a valid spot >=100u from the trap, and waits during a capture hold', () => {
-    expect(JUMP_TICKS).toBe(600);
+  it('standard: puck teleports every 18 s to a valid spot >=100u from the trap, and waits during a capture hold', () => {
+    expect(JUMP_TICKS).toBe(1080);
     const s = createSim({ seed: 12, level: 'standard' });
     const p = { ...s.puck };
     run(s, JUMP_TICKS - 1);
@@ -328,7 +329,7 @@ describe('capture and puck', () => {
     expect(s.puck).not.toEqual(p);
     expect(dist(s.puck, s.trap)).toBeGreaterThanOrEqual(100);
     expect(edgeClearance(s.puck)).toBeGreaterThanOrEqual(60);
-    expect(snapshot(s)).toMatchObject({ jumpInMs: 10000, jumps: 1 });
+    expect(snapshot(s)).toMatchObject({ jumpInMs: 18000, jumps: 1 });
 
     const h = createSim({ seed: 13, level: 'standard' });
     run(h, JUMP_TICKS - 20);
@@ -484,5 +485,34 @@ describe('B transitions are sequential within a tick', () => {
     expect(s.bHeld[0]).toBe(false);
     expect(s.driver).toBe(-1);
     expect(500 - s.links[0].L).toBeCloseTo(3, 6);
+  });
+});
+
+describe('standard relocation interval and scheme-2 compatibility', () => {
+  it('defaults to 18 s; an explicit jumpTicks override relocates on that schedule', () => {
+    const d = createSim({ seed: 21, level: 'standard' });
+    expect(snapshot(d).jumpInMs).toBe(18000);
+    const o = createSim({ seed: 21, level: 'standard', jumpTicks: JUMP_TICKS_V2 });
+    run(o, JUMP_TICKS_V2); expect(o.jumps).toBe(1);
+    run(o, JUMP_TICKS_V2); expect(o.jumps).toBe(2);
+    expect(snapshot(o).jumpInMs).toBe(10000);
+    run(d, JUMP_TICKS_V2 * 2); expect(d.jumps).toBe(1); // 20 s: one 18 s relocation only
+  });
+  it('replays a migrated scheme-2 standard round exactly as it was recorded at 10 s', () => {
+    const live = createSim({ seed: 31, level: 'standard', roundTicks: 3000, jumpTicks: 600 }); // what the earlier build did
+    const events: InputEvent[] = [{ tick: 5, seat: 1, kind: 'Bd' }, { tick: 400, seat: 1, kind: 'Bu' }];
+    for (let t = 0; t < 3000; t++) stepSim(live, events.filter((e) => e.tick === t));
+    const record = { levelScheme: 2, id: 'abcdef123456', code: 'ABCD', level: 'standard', quick: false, createdAt: 0, finishedAt: 1,
+      seats: [0, 1, 2].map(() => ({ name: 'p', kind: 'human' as const })), chat: [], chatBudget: false, result: { won: false, round: 1, timeMs: 1 },
+      rounds: [{ round: 1, seed: 31, level: 'standard', roundTicks: 3000, ticks: 3000, events, result: 'timeout' }] } as unknown as MatchRecord;
+    const migrated = migrateLegacyRecord(record)!;
+    expect(migrated).toMatchObject({ levelScheme: 3, level: 'standard', rounds: [{ jumpTicks: 600 }] });
+    const re = replayRound(migrated.rounds[0]);
+    expect(snapshot(re)).toEqual(snapshot(live)); expect(re.jumps).toBe(live.jumps);
+    expect(re.jumps).toBeGreaterThanOrEqual(4);
+    // Unmigrated (i.e. replayed with the new default) would diverge, so the migration is what keeps it exact.
+    expect(replayRound({ ...migrated.rounds[0], jumpTicks: undefined }).puck).not.toEqual(live.puck);
+    expect(migrateLegacyRecord(migrated)).toBe(migrated); // idempotent
+    expect(migrateLegacyRecord({ ...record, levelScheme: 99 })).toBeNull();
   });
 });

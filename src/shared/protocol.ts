@@ -1,4 +1,4 @@
-import type { InputKind, Level, RoundLog, Snapshot } from '../sim';
+import { JUMP_TICKS_V2, type InputKind, type Level, type RoundLog, type Snapshot } from '../sim';
 
 export const SEAT_COLORS = ['#4CC9F0', '#F9C74F', '#B388FF'] as const;
 export const SEAT_GLYPHS = ['▲', '●', '■'] as const;
@@ -25,8 +25,11 @@ export interface ChatMsg {
 export interface MatchResult { won: boolean; round: number; timeMs: number }
 export interface ParticipantChange { seat: number; name: string; kind: ParticipantKind; round: number; tick: number }
 
-/** Records written with this value use the current level scheme (easy/standard/hard as documented). */
-export const LEVEL_SCHEME = 2;
+/**
+ * Records written with this value use the current level scheme (easy/standard/hard as documented).
+ * 3: standard relocates every 18 s (scheme 2: 10 s). Absent: pre-revision levels.
+ */
+export const LEVEL_SCHEME = 3;
 
 export interface MatchRecord {
   /** Absent on records saved before the difficulty revision (legacy scheme, see migrateLegacyRecord). */
@@ -82,7 +85,11 @@ export function esc(s: string): string {
  */
 export function migrateLegacyRecord(record: MatchRecord): MatchRecord | null {
   if (record.levelScheme === LEVEL_SCHEME) return record;
-  if (record.level !== 'standard') return null;
+  if (record.levelScheme === 2) {
+    // Scheme 2: same levels, but standard relocated the puck every 10 s. Pin that per round so it replays exactly.
+    return { ...record, levelScheme: LEVEL_SCHEME, rounds: record.rounds.map((r) => (r.level === 'standard' ? { ...r, jumpTicks: JUMP_TICKS_V2 } : r)) };
+  }
+  if (record.levelScheme !== undefined || record.level !== 'standard') return null;
   return { ...record, levelScheme: LEVEL_SCHEME, level: 'easy', rounds: record.rounds.map((r) => ({ ...r, level: 'easy' as const })) };
 }
 
