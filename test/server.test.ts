@@ -367,6 +367,11 @@ describe('persistence, exports and leaderboard endpoints', () => {
     const result = await (await fetch(base + '/api/leaderboard?kind=human&difficulty=standard')).json();
     expect(result.entries).toHaveLength(1); expect(result.entries[0].matches).toBe(3);
     expect((await (await fetch(base + '/api/leaderboard?kind=agent')).json()).entries).toEqual([]);
+    const overview = await (await fetch(base + '/api/leaderboard?kind=all')).json();
+    expect(overview).toMatchObject({ total: 3, minGames: 3 });
+    expect(overview.rows[0]).toMatchObject({ rank: 1, provisional: false, matches: 3 });
+    expect(Object.keys(overview.levels)).toEqual(['easy', 'standard', 'hard']);
+    expect(overview.levels.standard.leaders).toHaveLength(1); expect(overview.levels.easy.leaders).toEqual([]);
     expect((await fetch(base + '/api/leaderboard?difficulty=bad')).status).toBe(400);
     expect((await fetch(base + '/api/leaderboard?kind=bad')).status).toBe(400);
   });
