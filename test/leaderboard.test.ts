@@ -76,4 +76,11 @@ describe('rankedBoard / overview', () => {
     expect(o.levels.hard.leaders.map((l) => l.seats[0].name)).toEqual(['T20']);
     expect(o.total).toBe(10); expect(o.entries.every((e) => !e.provisional)).toBe(true);
   });
+  it('caps leaders per difficulty at 3 even when more trios tie for rank 1', () => {
+    const records = ['A', 'B', 'C', 'D'].flatMap((t) => Array.from({ length: 3 }, () => match(t)));
+    const o = leaderboardOverview(records, 'all', 'all');
+    expect(o.entries).toHaveLength(4); expect(o.entries.every((e) => e.rank === 1)).toBe(true);
+    expect(o.levels.standard.leaders).toHaveLength(3);
+    expect(leaderboardOverview(records, 'all', 'all', 5).levels.standard.leaders).toHaveLength(4);
+  });
 });

@@ -75,7 +75,7 @@ export function rankedBoard(records: Iterable<MatchRecord>, kind: TeamKind | 'al
   for (const e of provisional) rows.push({ ...strip(e), rank: null, provisional: true });
   return { total, minGames: MIN_GAMES, rows: rows.slice(0, limit) };
 }
-/** The board for the selected filter plus the leaders at every difficulty level. */
+/** The board for the selected filter plus the leaders at every difficulty level. Leaders are capped at `leaders` rows (default 3): ties at the boundary are cut, in the usual sort order, not expanded. */
 export function leaderboardOverview(records: Iterable<MatchRecord>, kind: TeamKind | 'all', difficulty: Level | 'all', leaders = 3) {
   const all = [...records];
   const board = rankedBoard(all, kind, difficulty);

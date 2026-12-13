@@ -54,19 +54,33 @@ export function render(data: Overview, root: Document = document): void {
     leaders.append(sec);
   }
 }
-async function load(): Promise<void> {
-  const kind = (document.getElementById('lb-kind') as HTMLSelectElement).value;
-  const diff = (document.getElementById('lb-diff') as HTMLSelectElement).value;
-  const status = document.getElementById('lb-status')!;
-  try {
-    const res = await fetch(`/api/leaderboard?kind=${encodeURIComponent(kind)}&difficulty=${encodeURIComponent(diff || 'all')}`);
-    if (!res.ok) throw new Error(String(res.status));
-    render(await res.json() as Overview);
-  } catch {
-    status.textContent = 'Could not load the leaderboard.'; status.classList.remove('hidden');
-  }
+/** Clear stale rows/totals so an error never sits above old data. */
+export function clear(root: Document = document): void {
+  root.getElementById('lb-total')!.textContent = '–';
+  root.getElementById('lb-body')!.replaceChildren();
+  root.getElementById('lb-levels')!.replaceChildren();
 }
-if (typeof document !== 'undefined' && document.getElementById('lb-body')) {
-  for (const id of ['lb-kind', 'lb-diff']) document.getElementById(id)!.addEventListener('change', () => void load());
-  void load();
+/** Wire the selects to the API. Only the latest request may render (success or failure). */
+export function mount(root: Document = document, fetchFn: typeof fetch = fetch): () => Promise<void> {
+  let generation = 0, controller: AbortController | undefined;
+  const status = root.getElementById('lb-status')!;
+  const load = async (): Promise<void> => {
+    const mine = ++generation;
+    controller?.abort(); controller = new AbortController();
+    const kind = (root.getElementById('lb-kind') as HTMLSelectElement).value;
+    const diff = (root.getElementById('lb-diff') as HTMLSelectElement).value;
+    try {
+      const res = await fetchFn(`/api/leaderboard?kind=${encodeURIComponent(kind)}&difficulty=${encodeURIComponent(diff || 'all')}`, { signal: controller.signal });
+      if (!res.ok) throw new Error(String(res.status));
+      const data = await res.json() as Overview;
+      if (mine === generation) render(data, root);
+    } catch {
+      if (mine !== generation) return;
+      clear(root);
+      status.textContent = 'Could not load the leaderboard.'; status.classList.remove('hidden');
+    }
+  };
+  for (const id of ['lb-kind', 'lb-diff']) root.getElementById(id)!.addEventListener('change', () => void load());
+  return load;
 }
+if (typeof document !== 'undefined' && document.getElementById('lb-body')) void mount()();
