@@ -62,8 +62,8 @@ describe('rankedBoard / overview', () => {
   it('counts total games per filter and excludes aborted matches', () => {
     const records = [match('A'), lvl(match('A'), 'easy'), lvl(match('A'), 'hard'), { ...match('A'), aborted: true }, match('B', true, 1, 'agent')];
     expect(rankedBoard(records).total).toBe(4);
-    expect(rankedBoard(records, 'agent').total).toBe(1);
-    expect(rankedBoard(records, 'all', 'easy').total).toBe(1);
+    expect(rankedBoard(records, 'agent')).toMatchObject({ total: 4, shown: 1 });
+    expect(rankedBoard(records, 'all', 'easy')).toMatchObject({ total: 4, shown: 1 });
   });
   it('overview shows leaders at every difficulty', () => {
     const records = ['easy', 'standard', 'hard'].flatMap((l, i) => Array.from({ length: 3 }, () => lvl(match('T' + i, true, 1000 * (i + 1)), l as 'easy')));

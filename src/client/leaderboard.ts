@@ -1,7 +1,7 @@
 // Public leaderboard page: fetches /api/leaderboard and renders with textContent only (names are untrusted).
 interface Seat { name: string; kind: string }
 interface Row { seats: Seat[]; matches: number; wins: number; winRate: number; bestCaptureMs: number | null; avgCaptureMs: number | null; rank: number | null; provisional: boolean }
-interface Overview { total: number; minGames: number; rows: Row[]; levels: Record<string, { total: number; leaders: Row[] }> }
+interface Overview { total: number; shown?: number; minGames: number; rows: Row[]; levels: Record<string, { total: number; leaders: Row[] }> }
 
 export const LEVEL_NAMES = ['easy', 'standard', 'hard'] as const;
 export const trioName = (seats: Seat[]): string => seats.map((s) => s.name).join(' + ');
@@ -42,7 +42,7 @@ export function render(data: Overview, root: Document = document): void {
   $('min').textContent = String(data.minGames);
   const body = $('lb-body'); body.replaceChildren();
   for (const r of data.rows) body.append(cells(r, true));
-  $('lb-status').textContent = data.rows.length ? '' : 'No completed games yet.';
+  $('lb-status').textContent = data.rows.length ? '' : (data.total ? 'No trios match this filter yet.' : 'No completed games yet.');
   $('lb-status').classList.toggle('hidden', data.rows.length > 0);
   const leaders = $('lb-levels'); leaders.replaceChildren();
   for (const level of LEVEL_NAMES) {

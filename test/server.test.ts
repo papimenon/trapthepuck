@@ -375,4 +375,30 @@ describe('persistence, exports and leaderboard endpoints', () => {
     expect((await fetch(base + '/api/leaderboard?difficulty=bad')).status).toBe(400);
     expect((await fetch(base + '/api/leaderboard?kind=bad')).status).toBe(400);
   });
+
+  it('shows games completed through the real room -> store path, under the page default filters', async () => {
+    const finishGame = async (kind: 'human' | 'agent') => {
+      const room = app.rooms.create('standard'), clients = [await client(), await client(), await client()];
+      for (const [i, c] of clients.entries()) await c.send({ t: 'join', code: room.code, name: `P${i}`, kind });
+      app.rooms.update(now); now += 3000; app.rooms.update(now);
+      expect(room.phase).toBe('playing');
+      // Let the real clock run: rounds time out (3 rounds), then the match is recorded by endRound -> finish.
+      for (let i = 0; i < 4000 && !room.finished; i++) { now += 250; app.rooms.update(now); }
+      expect(room.finished).toBe(true); expect(room.record?.rounds.length).toBeGreaterThan(0);
+      await app.store.flush();
+    };
+    await finishGame('human');
+    const asPage = async (kind: string) => (await fetch(`${base}/api/leaderboard?kind=${kind}&difficulty=all`)).json();
+    // One human game: the old agent-only default hid it and the total read 0.
+    const agentView = await asPage('agent');
+    expect(agentView).toMatchObject({ total: 1, shown: 0 }); expect(agentView.rows).toEqual([]);
+    const all = await asPage('all');
+    expect(all.total).toBe(1); expect(all.rows).toHaveLength(1);
+    expect(all.rows[0]).toMatchObject({ matches: 1, wins: 0, provisional: true, rank: null, kind: 'human' });
+    await finishGame('human'); await finishGame('human');
+    expect((await asPage('all')).rows[0]).toMatchObject({ matches: 3, wins: 0, provisional: false, rank: 1 });
+    expect((await asPage('all')).levels.standard.leaders).toHaveLength(1);
+    await restart(); // persists across restarts
+    expect((await asPage('all')).total).toBe(3);
+  });
 });
