@@ -15,8 +15,21 @@ const better = (a: FeaturedEntry, b: FeaturedEntry): number => b.score - a.score
 export function featuredEntry(record: MatchRecord): FeaturedEntry | null {
   try { return buildEntry(record); } catch { return null; } // a malformed saved match must never block startup or a finish
 }
+const num = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
+const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
+/**
+ * Only matches whose replay data is fully well-formed may be featured, so "Watch replay" can never land on a
+ * record the viewer chokes on. Replay data is served as stored, so we exclude rather than sanitize.
+ */
+export function isWatchable(record: MatchRecord): boolean {
+  return Array.isArray(record.chat) && record.chat.every((m) => obj(m) && num(m.id) && num(m.tick) && num(m.round) && Number.isInteger(m.seat) &&
+      typeof m.name === 'string' && typeof m.kind === 'string' && typeof m.text === 'string' && (m.system === undefined || typeof m.system === 'boolean')) &&
+    (record.participants === undefined || (Array.isArray(record.participants) && record.participants.every((p) => obj(p) && Number.isInteger(p.seat) &&
+      typeof p.name === 'string' && typeof p.kind === 'string' && num(p.round) && num(p.tick)))) &&
+    Array.isArray(record.seats) && record.seats.every((x) => obj(x) && typeof x.name === 'string' && typeof x.kind === 'string');
+}
 function buildEntry(record: MatchRecord): FeaturedEntry | null {
-  if (record.aborted || !Array.isArray(record.chat)) return null;
+  if (record.aborted || !isWatchable(record)) return null;
   const { score, ...stats } = scoreConversation(record.chat);
   return { id: record.id, score, level: record.level, won: record.result.won, round: record.result.round, finishedAt: record.finishedAt,
     players: roster(record).map((p) => ({ name: p.name, kind: p.kind })), stats, snippet: snippet(record.chat) };

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ChatMsg, MatchRecord } from '../src/shared/protocol';
 import { scoreConversation, snippet } from '../src/server/conversation';
-import { FEATURED_SIZE, FeaturedStore } from '../src/server/featured';
+import { FEATURED_SIZE, FeaturedStore, isWatchable } from '../src/server/featured';
 import { createGameServer } from '../src/server/index';
 
 let n = 0;
@@ -160,7 +160,9 @@ describe('malformed saved matches', () => {
     await s.load([...healthy, ...malformed]);
     await s.flush();
     expect(s.entries.map((e) => e.id)).toEqual(expect.arrayContaining([id(1), id(2)]));
-    expect(s.entries.map((e) => e.id)).not.toContain(id(12));
+    expect(s.entries.map((e) => e.id)).toEqual([id(2), id(1)]); // malformed matches are not featured at all
+    expect(s.entries.every((e) => isWatchable(healthy.find((h) => h.id === e.id)!))).toBe(true);
+    expect(s.consider(bad(14, { chat: [null] }))).toBe(false);
     expect(() => s.consider(bad(14, { chat: [null] }))).not.toThrow();
   });
   it('createGameServer starts with a valid index plus malformed matches; healthy matches stay featured', async () => {
@@ -172,7 +174,7 @@ describe('malformed saved matches', () => {
     await Promise.all(files.map((r) => writeFile(join(data, `${r.id}.json`), JSON.stringify(r))));
     const app = await createGameServer({ dataDir: data, staticDir: join(root, 's'), autoTick: false });
     try {
-      expect(app.featured.entries.map((e) => e.id)).toEqual(expect.arrayContaining([id(1), id(2)]));
+      expect(app.featured.entries.map((e) => e.id)).toEqual([id(2), id(1)]);
       const base = `http://127.0.0.1:${(await app.listen(0)).port}`;
       expect((await fetch(base + '/api/featured-replays')).status).toBe(200);
     } finally { await app.close(); }
