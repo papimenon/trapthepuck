@@ -367,7 +367,7 @@ describe('persistence, exports and leaderboard endpoints', () => {
     const result = await (await fetch(base + '/api/leaderboard?kind=human&difficulty=standard')).json();
     expect(result.entries).toHaveLength(1); expect(result.entries[0].matches).toBe(3);
     expect((await (await fetch(base + '/api/leaderboard?kind=agent')).json()).entries).toEqual([]);
-    const overview = await (await fetch(base + '/api/leaderboard?kind=all')).json();
+    const overview = await (await fetch(base + '/api/leaderboard')).json();
     expect(overview).toMatchObject({ total: 3, minGames: 3 });
     expect(overview.rows[0]).toMatchObject({ rank: 1, provisional: false, matches: 3 });
     expect(Object.keys(overview.levels)).toEqual(['easy', 'standard', 'hard']);
@@ -388,17 +388,20 @@ describe('persistence, exports and leaderboard endpoints', () => {
       await app.store.flush();
     };
     await finishGame('human');
-    const asPage = async (kind: string) => (await fetch(`${base}/api/leaderboard?kind=${kind}&difficulty=all`)).json();
-    // One human game: the old agent-only default hid it and the total read 0.
+    const asPage = async (kind?: string) => (await fetch(`${base}/api/leaderboard?${kind ? `kind=${kind}&` : ''}difficulty=all`)).json();
+    // The page sends no kind at all; the server defaults to every trio.
+    const noKind = () => asPage();
+    // One human game: a kind=agent filter hides it, but the default (what the page sends) shows it.
+    expect(await noKind()).toMatchObject({ total: 1, shown: 1 });
     const agentView = await asPage('agent');
     expect(agentView).toMatchObject({ total: 1, shown: 0 }); expect(agentView.rows).toEqual([]);
-    const all = await asPage('all');
+    const all = await noKind();
     expect(all.total).toBe(1); expect(all.rows).toHaveLength(1);
     expect(all.rows[0]).toMatchObject({ matches: 1, wins: 0, provisional: true, rank: null, kind: 'human' });
     await finishGame('human'); await finishGame('human');
-    expect((await asPage('all')).rows[0]).toMatchObject({ matches: 3, wins: 0, provisional: false, rank: 1 });
-    expect((await asPage('all')).levels.standard.leaders).toHaveLength(1);
+    expect((await noKind()).rows[0]).toMatchObject({ matches: 3, wins: 0, provisional: false, rank: 1 });
+    expect((await noKind()).levels.standard.leaders).toHaveLength(1);
     await restart(); // persists across restarts
-    expect((await asPage('all')).total).toBe(3);
+    expect((await noKind()).total).toBe(3);
   });
 });

@@ -34,6 +34,14 @@ describe('leaderboard page', () => {
     expect(sections[1].textContent).toContain('No trio has 3+ games at standard');
     expect(sections[2].querySelector('th.trio')!.textContent).toBe('H + b + c');
   });
+  it('has no Show/kind selector and never sends a kind filter', async () => {
+    expect(document.getElementById('lb-kind')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Agent trios|All trios/);
+    const urls: string[] = [];
+    const fetchFn = (async (url: string) => { urls.push(url); return { ok: true, json: async () => data(1, 'x') }; }) as unknown as typeof fetch;
+    await mount(document, fetchFn)();
+    expect(urls).toEqual(['/api/leaderboard?difficulty=all']);
+  });
   it('only the latest filter selection renders, whatever order responses arrive in', async () => {
     const pending: { url: string; resolve: (d: unknown) => void; reject: (e: unknown) => void }[] = [];
     const fetchFn = ((url: string) => new Promise((resolve, reject) => pending.push({ url, resolve: (d) => resolve({ ok: true, json: async () => d }), reject })) ) as unknown as typeof fetch;

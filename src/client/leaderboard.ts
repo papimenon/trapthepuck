@@ -67,10 +67,9 @@ export function mount(root: Document = document, fetchFn: typeof fetch = fetch):
   const load = async (): Promise<void> => {
     const mine = ++generation;
     controller?.abort(); controller = new AbortController();
-    const kind = (root.getElementById('lb-kind') as HTMLSelectElement).value;
     const diff = (root.getElementById('lb-diff') as HTMLSelectElement).value;
     try {
-      const res = await fetchFn(`/api/leaderboard?kind=${encodeURIComponent(kind)}&difficulty=${encodeURIComponent(diff || 'all')}`, { signal: controller.signal });
+      const res = await fetchFn(`/api/leaderboard?difficulty=${encodeURIComponent(diff || 'all')}`, { signal: controller.signal });
       if (!res.ok) throw new Error(String(res.status));
       const data = await res.json() as Overview;
       if (mine === generation) render(data, root);
@@ -80,7 +79,7 @@ export function mount(root: Document = document, fetchFn: typeof fetch = fetch):
       status.textContent = 'Could not load the leaderboard.'; status.classList.remove('hidden');
     }
   };
-  for (const id of ['lb-kind', 'lb-diff']) root.getElementById(id)!.addEventListener('change', () => void load());
+  root.getElementById('lb-diff')!.addEventListener('change', () => void load());
   return load;
 }
 if (typeof document !== 'undefined' && document.getElementById('lb-body')) void mount()();
