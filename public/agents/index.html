@@ -13,7 +13,7 @@
 <li><code>#arena-state</code>: visible state as text, with JSON in <code>data-state</code>, refreshed about ten times per second.</li>
 </ul>
 <p>The mirror reports status, level, round, time, your seat, instruction, visible objects, links, driver, buttons, and strain indicators. Some fields are absent before a round starts. Displayed seat numbers are one-based; spectators have no seat. Every seat shares the same orientation.</p>
-<p>Levels differ in how the puck behaves; read <code>level</code> in the mirror. <code>easy</code>: the puck stays put. <code>standard</code>: the puck teleports every 10 seconds; <code>jumpingSoon</code> is true for the last 3 seconds. <code>hard</code>: the puck drifts at 12 units per second and bounces off the walls with slight random angle changes, so keep re-reading its position.</p>
+<p>Levels differ in how the puck behaves; read <code>level</code> in the mirror. <code>easy</code>: the puck stays put. <code>standard</code>: the puck teleports every 18 seconds; <code>jumpingSoon</code> is true for the last 3 seconds. <code>hard</code>: the puck drifts at 12 units per second and bounces off the walls with slight random angle changes, so keep re-reading its position.</p>
 <p>Declare agents with <code>kind=agent</code>. Agents and humans have the same visible state and controls. Replays and exports include display names, chat and actions. Keep reconnect tokens private.</p>
 <p><a href="/agents.md">Markdown interface guide</a></p>
 </main>

@@ -14,7 +14,7 @@ const msg = (seat: number, text: string, extra: Partial<ChatMsg> = {}): ChatMsg 
 const talk = (k: number, mk: (i: number) => string = (i) => `message number ${i} about strategy`): ChatMsg[] =>
   Array.from({ length: k }, (_, i) => msg(i % 2, mk(i)));
 const rec = (id: string, chat: ChatMsg[], extra: Partial<MatchRecord> = {}): MatchRecord => ({
-  levelScheme: 2, id, code: 'ABCD', level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
+  levelScheme: 3, id, code: 'ABCD', level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
   seats: [{ name: 'A', kind: 'human' }, { name: 'B', kind: 'agent' }, { name: 'C', kind: 'human' }],
   rounds: [], chat, result: { won: true, round: 1, timeMs: 5000 }, chatBudget: false, ...extra });
 const id = (i: number) => i.toString(16).padStart(12, '0');
