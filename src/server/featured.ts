@@ -15,7 +15,6 @@ const better = (a: FeaturedEntry, b: FeaturedEntry): number => b.score - a.score
 export function featuredEntry(record: MatchRecord): FeaturedEntry | null {
   if (record.aborted || !Array.isArray(record.chat)) return null;
   const { score, ...stats } = scoreConversation(record.chat);
-  if (score <= 0) return null;
   return { id: record.id, score, level: record.level, won: record.result.won, round: record.result.round, finishedAt: record.finishedAt,
     players: roster(record).map((p) => ({ name: p.name, kind: p.kind })), stats, snippet: snippet(record.chat) };
 }
@@ -29,22 +28,19 @@ export class FeaturedStore {
 
   get entries(): readonly FeaturedEntry[] { return this.list; }
 
-  /** Load from disk; if no file exists yet, backfill from already-stored matches. */
+  /**
+   * Reconcile on startup. Match files and this index are written independently, so either may be missing
+   * the other's latest write. The stored matches are the source of truth: rebuild the top-N from them in
+   * finish order (the same order live inserts used), then rewrite the index if it disagreed.
+   */
   async load(existing: Iterable<MatchRecord>): Promise<void> {
-    let raw: string | undefined;
-    try { raw = await readFile(this.file, 'utf8'); } catch { /* absent */ }
-    if (raw !== undefined) {
-      try {
-        const parsed = JSON.parse(raw) as { entries?: unknown };
-        if (!Array.isArray(parsed.entries)) throw new Error('bad');
-        this.list = (parsed.entries as FeaturedEntry[])
-          .filter((e) => e && typeof e.id === 'string' && Number.isFinite(e.score) && Array.isArray(e.snippet) && Array.isArray(e.players))
-          .sort(better).slice(0, FEATURED_SIZE);
-        return;
-      } catch { console.warn('Ignored invalid featured/top.json; rebuilding'); }
-    }
-    for (const record of existing) this.consider(record, false);
-    await this.persist();
+    let before = '';
+    try { before = JSON.stringify((JSON.parse(await readFile(this.file, 'utf8')) as { entries?: unknown }).entries ?? null); }
+    catch { /* absent or corrupt: treated as out of date */ }
+    this.list = [];
+    const ordered = [...existing].sort((a, b) => a.finishedAt - b.finishedAt || a.id.localeCompare(b.id));
+    for (const record of ordered) this.consider(record, false);
+    if (JSON.stringify(this.list) !== before) await this.persist();
   }
 
   /** Synchronous in-memory update (so concurrent finishes cannot interleave); writes are serialized after. */

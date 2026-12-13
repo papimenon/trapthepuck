@@ -16,9 +16,10 @@ export function renderCard(e: Entry): HTMLElement {
   const card = el('article', 'sc-card');
   const head = el('div', 'sc-head');
   head.append(el('span', 'sc-rank', `#${e.rank}`), el('span', 'sc-players', e.players.map((p) => p.name).join(' · ')),
-    el('span', 'sc-score', `${e.score.toFixed(1)} pts`));
+    el('span', 'sc-score', e.score > 0 ? `${e.score.toFixed(1)} pts` : 'no chat score'));
   const meta = el('div', 'sc-meta', `${e.level} · ${e.won ? 'trapped in round ' + e.round : 'escaped'} · ${e.stats.messages} messages · ${e.stats.turns} turns`);
   const quote = el('div', 'sc-quote');
+  if (!e.snippet.length) quote.append(el('p', 'sc-empty', 'No chat in this game.'));
   for (const s of e.snippet) { const p = el('p'); p.append(el('b', undefined, s.name + ': '), document.createTextNode(s.text)); quote.append(p); }
   const link = el('a', 'sc-watch', 'Watch replay →');
   link.href = replayPage(e.id);

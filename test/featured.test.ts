@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -68,13 +68,22 @@ describe('FeaturedStore', () => {
   afterEach(async () => { await Promise.all(stores.map((x) => x.flush())); stores = []; await rm(dir, { recursive: true, force: true }); });
   const game = (i: number, k: number) => rec(id(i), talk(k, (j) => `game ${i} line ${j} word${j * i}`), { finishedAt: i });
 
-  it('fills first, ignores chatless games, keeps ranked order', async () => {
+  it('fills open slots with the first games even without chat, and keeps ranked order', async () => {
     const s = new FeaturedStore(dir); stores.push(s); await s.load([]);
-    expect(s.consider(rec(id(99), []))).toBe(false);
+    expect(s.consider(rec(id(99), []))).toBe(true);
+    expect(s.consider({ ...game(98, 12), aborted: true })).toBe(false);
     expect(s.consider(game(1, 4))).toBe(true);
     expect(s.consider(game(2, 12))).toBe(true);
     expect(s.consider(game(3, 8))).toBe(true);
-    expect(s.entries.map((e) => e.id)).toEqual([id(2), id(3), id(1)]);
+    expect(s.entries.map((e) => e.id)).toEqual([id(2), id(3), id(1), id(99)]);
+    expect(s.entries[3].score).toBe(0);
+  });
+  it('zero-score games fill 5 slots, then better games evict the lowest and ties keep the earlier game', async () => {
+    const s = new FeaturedStore(dir); stores.push(s); await s.load([]);
+    for (let i = 1; i <= 6; i++) s.consider(rec(id(i), [], { finishedAt: i }));
+    expect(s.entries.map((e) => e.id)).toEqual([1, 2, 3, 4, 5].map(id)); // 6th zero-score tie loses to earlier games
+    expect(s.consider(game(7, 6))).toBe(true);
+    expect(s.entries.map((e) => e.id)).toEqual([id(7), id(1), id(2), id(3), id(4)]);
   });
   it('evicts the lowest when full, rejects worse, and does not duplicate', async () => {
     const s = new FeaturedStore(dir); stores.push(s); await s.load([]);
@@ -90,18 +99,45 @@ describe('FeaturedStore', () => {
   });
   it('persists across restarts, survives concurrent considers, and backfills when no file exists', async () => {
     const s = new FeaturedStore(dir); stores.push(s); await s.load([]);
-    await Promise.all(Array.from({ length: 12 }, async (_, i) => { s.consider(game(i + 1, 4 + i)); }));
+    const games = Array.from({ length: 12 }, (_, i) => game(i + 1, 4 + i));
+    await Promise.all(games.map(async (g) => { s.consider(g); }));
     await s.flush();
     const onDisk = JSON.parse(await readFile(join(dir, 'featured', 'top.json'), 'utf8')).entries.map((e: { id: string }) => e.id);
     expect(onDisk).toEqual(s.entries.map((e) => e.id));
     expect(onDisk).toHaveLength(5);
-    const again = new FeaturedStore(dir); stores.push(again); await again.load([]);
+    const again = new FeaturedStore(dir); stores.push(again); await again.load(games);
     expect(again.entries.map((e) => e.id)).toEqual(onDisk);
     const dir2 = await mkdtemp(join(tmpdir(), 'puck-feat-'));
     try {
       const b = new FeaturedStore(dir2); await b.load([game(1, 5), game(2, 9), rec(id(3), [])]);
-      expect(b.entries.map((e) => e.id)).toEqual([id(2), id(1)]);
+      expect(b.entries.map((e) => e.id)).toEqual([id(2), id(1), id(3)]);
     } finally { await rm(dir2, { recursive: true, force: true }); }
+  });
+  const ids = (st: FeaturedStore) => st.entries.map((e) => e.id);
+  const diskIds = async () => (JSON.parse(await readFile(join(dir, 'featured', 'top.json'), 'utf8')).entries as { id: string }[]).map((e) => e.id);
+  it('restart reconciliation: clean restart is unchanged', async () => {
+    const records = [game(1, 5), game(2, 9), game(3, 7)];
+    const a = new FeaturedStore(dir); stores.push(a); await a.load(records); await a.flush();
+    const b = new FeaturedStore(dir); stores.push(b); await b.load(records);
+    expect(ids(b)).toEqual(ids(a)); expect(await diskIds()).toEqual(ids(a));
+  });
+  it('restart reconciliation: replay saved but index write lost -> entry restored', async () => {
+    const early = [game(1, 5), game(2, 9)], late = game(3, 20);
+    const a = new FeaturedStore(dir); stores.push(a); await a.load(early); await a.flush();
+    const b = new FeaturedStore(dir); stores.push(b); await b.load([...early, late]);
+    expect(ids(b)).toEqual([id(3), id(2), id(1)]); expect(await diskIds()).toEqual(ids(b));
+  });
+  it('restart reconciliation: index entry whose replay is missing is dropped (and the slot refilled)', async () => {
+    const all = [game(1, 5), game(2, 9), game(3, 7)];
+    const a = new FeaturedStore(dir); stores.push(a); await a.load(all); await a.flush();
+    const b = new FeaturedStore(dir); stores.push(b); await b.load([all[0], all[2]]); // match 2's file never made it
+    expect(ids(b)).toEqual([id(3), id(1)]); expect(await diskIds()).toEqual(ids(b));
+  });
+  it('restart reconciliation respects top-5 when many matches are missing from the index', async () => {
+    const all = Array.from({ length: 8 }, (_, i) => game(i + 1, 4 + i));
+    const a = new FeaturedStore(dir); stores.push(a); await a.load(all.slice(0, 3)); await a.flush();
+    const b = new FeaturedStore(dir); stores.push(b); await b.load(all);
+    expect(ids(b)).toEqual([8, 7, 6, 5, 4].map(id));
   });
   it('rebuilds from a corrupt file and skips aborted matches', async () => {
     await mkdir(join(dir, 'featured')); await writeFile(join(dir, 'featured', 'top.json'), '{nope');
@@ -128,15 +164,15 @@ describe('GET /api/featured-replays', () => {
     const evil = '<img src=x onerror=alert(1)> hello there friend';
     const room = app.rooms.create('standard');
     room.onFinish(rec(id(1), [msg(0, evil), msg(1, 'second reply here'), msg(0, 'third line of banter'), msg(1, 'fourth line of banter')]));
-    app.rooms.create('standard').onFinish(rec(id(2), []));
+    app.rooms.create('standard').onFinish(rec(id(2), [])); // no chat: still fills an open slot
     const body = await (await fetch(base + '/api/featured-replays')).json() as { entries: { rank: number; id: string; snippet: { text: string }[]; players: unknown[] }[] };
-    expect(body.entries).toHaveLength(1);
+    expect(body.entries.map((e) => e.id)).toEqual([id(1), id(2)]);
     expect(body.entries[0]).toMatchObject({ rank: 1, id: id(1) });
     expect(body.entries[0].snippet.some((s) => s.text.includes('<img'))).toBe(true);
     await app.close();
     app = await createGameServer({ dataDir: join(root, 'data'), staticDir: join(root, 's'), autoTick: false });
     base = `http://127.0.0.1:${(await app.listen(0)).port}`;
-    expect(app.featured.entries.map((e) => e.id)).toEqual([id(1)]);
+    expect(app.featured.entries.map((e) => e.id)).toEqual([id(1)].concat([id(2)]));
   });
 });
 
@@ -145,5 +181,38 @@ describe('showcase page', () => {
     expect(readFileSync('src/client/showcase.ts', 'utf8')).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
     expect(readFileSync('public/index.html', 'utf8')).toContain('href="/showcase.html"');
     expect(readFileSync('public/showcase.html', 'utf8')).toContain('/showcase.js');
+  });
+});
+
+/** Minimal DOM stand-in: text is only ever a text node, so anything parsed as HTML would show up as an element. */
+class FakeNode {
+  tagName = ''; className = ''; href = ''; text: string | null = null; children: FakeNode[] = [];
+  constructor(tag = '') { this.tagName = tag.toUpperCase(); }
+  set textContent(v: string) { this.text = v; this.children = []; }
+  get textContent(): string { return (this.text ?? '') + this.children.map((c) => c.textContent).join(''); }
+  append(...n: FakeNode[]) { this.children.push(...n); }
+  replaceChildren(...n: FakeNode[]) { this.text = null; this.children = n; }
+  walk(): FakeNode[] { return [this, ...this.children.flatMap((c) => c.walk())]; }
+}
+describe('showcase DOM rendering', () => {
+  it('renders hostile names/chat as inert text, links to the replay viewer, and shows empty + no-chat states', async () => {
+    vi.stubGlobal('document', { getElementById: () => null, createElement: (t: string) => new FakeNode(t), createTextNode: (t: string) => { const x = new FakeNode(); x.text = t; return x; } });
+    try {
+      const { renderList } = await import('../src/client/showcase');
+      const evil = '<img src=x onerror=alert(1)><script>alert(2)</script>';
+      const root = new FakeNode('div');
+      const entry = (rank: number, snip: { name: string; text: string }[], score = 12.5) => ({ rank, id: id(rank), score, level: 'standard', won: true, round: 1,
+        players: [{ name: evil, kind: 'human' }, { name: 'B', kind: 'agent' }], stats: { messages: snip.length, turns: 1 }, snippet: snip });
+      renderList(root as unknown as HTMLElement, [entry(1, [{ name: evil, text: evil }]), entry(2, [], 0)]);
+      const nodes = root.walk();
+      expect(nodes.map((n) => n.tagName).filter((t) => ['IMG', 'SCRIPT'].includes(t))).toEqual([]);
+      expect(root.textContent).toContain(evil);
+      const links = nodes.filter((n) => n.tagName === 'A').map((n) => n.href);
+      expect(links).toEqual([`/replay/?id=${id(1)}`, `/replay/?id=${id(2)}`]);
+      expect(root.textContent).toContain('No chat in this game.');
+      renderList(root as unknown as HTMLElement, []);
+      expect(root.textContent).toContain('No featured replays yet');
+      expect(root.walk().some((n) => n.tagName === 'A')).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
   });
 });
