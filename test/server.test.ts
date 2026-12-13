@@ -278,9 +278,17 @@ describe('proxy configuration', () => {
   it.each([false, true])('keys WebSocket limits by the forwarded address only with TRUST_PROXY=%s', async (trust) => {
     vi.stubEnv('TRUST_PROXY', String(trust)); await restart();
     for (let i = 0; i < 60; i++) await client({ 'x-forwarded-for': '192.0.2.1' });
-    await expect(client({ 'x-forwarded-for': '192.0.2.1' })).rejects.toThrow('403');
+    await expect(client({ 'x-forwarded-for': '192.0.2.1' })).rejects.toThrow('429');
     if (trust) await expect(client({ 'x-forwarded-for': '192.0.2.2' })).resolves.toBeDefined();
-    else await expect(client({ 'x-forwarded-for': '192.0.2.2' })).rejects.toThrow('403');
+    else await expect(client({ 'x-forwarded-for': '192.0.2.2' })).rejects.toThrow('429');
+  });
+
+  it('gives reconnects (?resume=1) their own larger budget than fresh connections', async () => {
+    await restart();
+    for (let i = 0; i < 60; i++) await client();
+    await expect(client()).rejects.toThrow('429');
+    const resume = async () => { const ws = new WebSocket(base.replace('http', 'ws') + '/ws?resume=1'); sockets.push(ws); await once(ws, 'open'); };
+    await expect(resume()).resolves.toBeUndefined();
   });
 
   it.each(['prefix', 'invalid'])('does not allow %s forwarded addresses to bypass limits', async (kind) => {

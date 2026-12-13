@@ -8,7 +8,7 @@ import { TICK_HZ } from '../sim';
 import type { BotFactory } from './bot';
 import { exportCsv, exportMarkdown } from './exports';
 import { leaderboard, type TeamKind } from './leaderboard';
-import { Room, send } from './room';
+import { Room, closeCause, send } from './room';
 import { Rooms } from './rooms';
 import { MatchStore, MATCH_ID } from './store';
 import { clientMessage, isLevel, isObject, RateLimit } from './validation';
@@ -17,7 +17,7 @@ const BODY_LIMIT = 8192;
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 export interface ServerOptions {
   dataDir?: string; staticDir?: string; publicDir?: string; publicOrigin?: string;
-  trustProxy?: boolean;
+  trustProxy?: boolean; log?: (line: string) => void;
   now?: () => number; autoTick?: boolean; roundTicks?: number; botFactory?: BotFactory;
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
@@ -94,6 +94,10 @@ export async function createGameServer(options: ServerOptions = {}) {
   const rooms = new Rooms(store, now, options.roundTicks, options.botFactory);
   const staticDir = resolve(options.staticDir ?? 'dist/public'), publicDir = resolve(options.publicDir ?? 'public');
   const requests = new RateLimit(120, 60_000), creates = new RateLimit(20, 60_000), connections = new RateLimit(60, 60_000);
+  // Reconnects (client adds ?resume=1) get their own, larger budget so flaky-network retries never fail as 'connection lost'.
+  // The flag is client-asserted (the seat token only arrives after the upgrade), so it is bounded, not trusted.
+  const resumes = new RateLimit(300, 60_000);
+  const log = options.log ?? ((line: string) => console.log(line));
   const publicOrigin = options.publicOrigin ? new URL(options.publicOrigin).origin : undefined;
   const trustProxy = options.trustProxy ?? ['1', 'true'].includes(process.env.TRUST_PROXY ?? '');
 
@@ -176,12 +180,15 @@ export async function createGameServer(options: ServerOptions = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: BODY_LIMIT, perMessageDeflate: false });
   const alive = new Set<WebSocket>();
   server.on('upgrade', (req, socket, head) => {
-    let path: string;
-    try { path = new URL(req.url ?? '/', 'http://localhost').pathname; } catch { socket.destroy(); return; }
-    if (!['/', '/ws'].includes(path) || !originAllowed(req, publicOrigin) ||
-        !connections.allow(clientIp(req, trustProxy), Date.now()) || wss.clients.size >= 3000) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
-    }
+    let path: string, resume = false;
+    try { const u = new URL(req.url ?? '/', 'http://localhost'); path = u.pathname; resume = u.searchParams.get('resume') === '1'; } catch { socket.destroy(); return; }
+    const reject = (status: string, why: string): void => {
+      log(`ws reject ${why} ip=${clientIp(req, trustProxy)}`);
+      socket.end(`HTTP/1.1 ${status}\r\nX-Reject-Reason: ${why}\r\nConnection: close\r\n\r\n`);
+    };
+    if (!['/', '/ws'].includes(path) || !originAllowed(req, publicOrigin)) { reject('403 Forbidden', 'forbidden'); return; }
+    if (!(resume ? resumes : connections).allow(clientIp(req, trustProxy), Date.now())) { reject('429 Too Many Requests', 'rate-limit'); return; }
+    if (wss.clients.size >= 3000) { reject('503 Service Unavailable', 'capacity'); return; }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
   wss.on('connection', (ws: WebSocket) => {
@@ -189,7 +196,11 @@ export async function createGameServer(options: ServerOptions = {}) {
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
     ws.on('error', () => {}); // close handles failed transports; do not log frame contents/tokens.
-    ws.on('close', () => { alive.delete(ws); room?.leave(ws); });
+    ws.on('close', (code, reason) => {
+      alive.delete(ws); room?.leave(ws);
+      const by = closeCause.get(ws) ?? (code === 4001 ? 'server:seat-reconnected' : 'client-or-network');
+      log(`ws close code=${code} reason=${JSON.stringify(reason.toString().slice(0, 60))} by=${by} room=${room?.code ?? '-'} seat=${seat}`);
+    });
     ws.on('message', (data, binary) => {
       let decoded: unknown;
       try { if (binary) throw new Error(); decoded = JSON.parse(data.toString()); }
@@ -226,7 +237,7 @@ export async function createGameServer(options: ServerOptions = {}) {
   const timer = options.autoTick === false ? undefined : setInterval(() => rooms.update(now()), 1000 / TICK_HZ);
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
-      if (!alive.has(ws)) { ws.terminate(); continue; }
+      if (!alive.has(ws)) { closeCause.set(ws, 'server:heartbeat-timeout'); ws.terminate(); continue; }
       alive.delete(ws); ws.ping();
     }
   }, 30_000);

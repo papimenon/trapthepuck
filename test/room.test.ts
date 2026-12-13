@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
+import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LEFT_GRACE_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
 import { replayRound, snapshot } from '../src/sim';
 import type { ServerMsg } from '../src/shared/protocol';
 
@@ -204,6 +204,33 @@ describe('rooms and lifecycle', () => {
     expect(room.record?.aborted).toBe(true);
     expect(snapshot(replayRound(room.logs[0]))).toEqual(snapshot(room.sim!));
     expect(room.record?.chat.some((c) => c.text === 'Player1 left')).toBe(true);
+  });
+});
+
+describe('deferred left announcement', () => {
+  const texts = (room: Room) => room.chat.map((c) => c.text);
+  it('announces left only after the grace period', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {});
+    room.leave(a.ws);
+    advance(room, LEFT_GRACE_MS - 1); expect(texts(room)).not.toContain('Player1 left');
+    advance(room, 2); expect(texts(room).filter((t) => t === 'Player1 left')).toHaveLength(1);
+    advance(room, 1000); expect(texts(room).filter((t) => t === 'Player1 left')).toHaveLength(1);
+  });
+  it('suppresses both left and back when the seat returns inside the grace', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.leave(a.ws); advance(room, 1000);
+    expect(room.join(peer().ws, { token: tok })?.seat).toBe(0);
+    advance(room, LEFT_GRACE_MS * 2);
+    expect(texts(room).some((t) => t === 'Player1 left' || t === 'Player1 is back')).toBe(false);
+  });
+  it('still announces back after a left that was announced', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.leave(a.ws); advance(room, LEFT_GRACE_MS + 1);
+    room.join(peer().ws, { token: tok });
+    expect(texts(room)).toEqual(expect.arrayContaining(['Player1 left', 'Player1 is back']));
   });
 });
 
