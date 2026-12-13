@@ -6,7 +6,7 @@ import {
 } from '../sim';
 import { roundSeed } from '../sim/rng';
 import {
-  CHAT_BUDGET, CHAT_MAX, TIMEOUT_BETWEEN_MS, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
+  CHAT_BUDGET, CHAT_MAX, LEVEL_SCHEME, TIMEOUT_BETWEEN_MS, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
   type ParticipantKind, type ParticipantChange, type Phase, ROUNDS, type SeatInfo, type ServerMsg, cleanText,
 } from '../shared/protocol';
 import { type AiApi, type Bot, type BotFactory, stubBot, viewFor } from './bot';
@@ -14,6 +14,8 @@ import { type AiApi, type Bot, type BotFactory, stubBot, viewFor } from './bot';
 export const LOBBY_TTL = 15 * 60_000;
 export const QUICK_FILL_MS = 30_000;
 export const LEAVE_FILL_MS = 10_000;
+/** Empty rooms survive this long so a dropped single human can reconnect (client retries start at 500ms). */
+export const EMPTY_GRACE_MS = 3000;
 export const INPUT_CAP = 20;
 export const CHAT_GAP_MS = 1000;
 const COUNTDOWN_MS = 3000;
@@ -45,6 +47,8 @@ export class Room {
   onFinish: (m: MatchRecord) => void = () => {};
   finished = false; record: MatchRecord | null = null; id = randomBytes(12).toString('hex');
   private hadConnectedPlayer = false;
+  /** Secret handed to the match creator (who is a spectator, not a seat) so they can still fill seats with AI. */
+  readonly hostToken = randomBytes(16).toString('hex');
 
   constructor(public code: string, public opts: RoomOpts, private now = Date.now, private botFactory: BotFactory = stubBot) {
     this.createdAt = now();
@@ -83,7 +87,7 @@ export class Room {
     const p = this.seats[seat]!;
     this.participants.push({ seat, name: p.name, kind: p.kind, round: this.round, tick: this.tickNow() });
   }
-  join(ws: WebSocket, o: { name?: string; kind?: string; auto?: boolean; token?: string }): { seat: number; token: string; spectator: boolean } | null {
+  join(ws: WebSocket, o: { name?: string; kind?: string; auto?: boolean; token?: string }): { seat: number; token: string; spectator: boolean; host?: boolean } | null {
     const now = this.now();
     if (this.finished && !this.record) { send(ws, { t: 'err', msg: 'Match closed' }); return null; }
     this.backfill(now);
@@ -96,7 +100,7 @@ export class Room {
       if (ws.readyState === 1) this.hadConnectedPlayer = true;
       if (previous && previous !== ws) previous.close(4001, 'Seat reconnected');
       if (this.host < 0) this.host = i;
-      if (this.phase !== 'over') this.sys(`P${i + 1} is back`, ws);
+      if (this.phase !== 'over') this.sys(`Player${i + 1} is back`, ws);
       this.welcome(ws, i); this.pushLobby();
       return { seat: i, token: p.token, spectator: false };
     }
@@ -105,7 +109,7 @@ export class Room {
     if (seat < 0) {
       if (this.specs.size >= 100) { send(ws, { t: 'err', msg: 'Spectator limit reached' }); return null; }
       this.specs.add({ ws }); this.welcome(ws, -1);
-      return { seat: -1, token: '', spectator: true };
+      return { seat: -1, token: '', spectator: true, host: !!o.token && o.token === this.hostToken };
     }
     const kind: ParticipantKind = o.auto ? 'auto' : o.kind === 'agent' ? 'agent' : 'human';
     const p = this.player(cleanText(o.name, NAME_MAX) || 'Player', kind, ws, null);
@@ -113,7 +117,7 @@ export class Room {
     if (ws.readyState === 1) this.hadConnectedPlayer = true;
     if (this.host < 0) this.host = seat;
     if (this.opts.quick && this.fillAt === 0) this.fillAt = now + QUICK_FILL_MS;
-    this.sys(`P${seat + 1} joined`, ws);
+    this.sys(`Player${seat + 1} joined`, ws);
     this.welcome(ws, seat); this.pushLobby();
     return { seat, token: p.token, spectator: false };
   }
@@ -137,7 +141,7 @@ export class Room {
     // This server-generated release is logged even when the player exhausted the input cap.
     if (this.phase === 'playing') this.queue.push({ tick: 0, seat: i, kind: 'Bu' });
     if (this.host === i) this.host = this.seats.findIndex((p) => !!p?.ws);
-    if (this.phase !== 'over') { this.sys(`P${i + 1} left`); this.pushLobby(); }
+    if (this.phase !== 'over') { this.sys(`Player${i + 1} left`); this.pushLobby(); }
   }
   fillWithAi(): void {
     if (this.phase !== 'lobby' || !this.humans()) return;
@@ -148,7 +152,7 @@ export class Room {
     const previous = this.seats[i];
     this.seats[i] = this.player('House AI', 'ai', null, this.botFactory());
     this.remember(i);
-    this.sys(previous ? `P${i + 1} replaced` : `P${i + 1} joined`);
+    this.sys(previous ? `Player${i + 1} replaced` : `Player${i + 1} joined`);
   }
   private backfill(now: number): void {
     if (this.phase === 'over' || !this.humans()) return;
@@ -231,7 +235,7 @@ export class Room {
     // Empty rooms and abandoned pre-game lobbies are not matches.
     if (!this.hadConnectedPlayer || this.round === 0) { this.pushLobby(); return; }
     const record: MatchRecord = {
-      id: this.id, code: this.code, seed: this.matchSeed, level: this.opts.level, quick: this.opts.quick,
+      levelScheme: LEVEL_SCHEME, id: this.id, code: this.code, seed: this.matchSeed, level: this.opts.level, quick: this.opts.quick,
       createdAt: this.createdAt, finishedAt: this.now(), aborted,
       seats: this.seats.map((p) => ({ name: p?.name ?? '', kind: p?.kind ?? 'ai' })),
       participants: this.participants.slice(), rounds: this.logs.slice(), chat: this.chat.slice(),
@@ -250,7 +254,15 @@ export class Room {
   /** Global timer; false means memberships should be closed and the room removed. */
   update(now: number): boolean {
     if (!this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
-      this.abort(); return false;
+      // Grace is measured from the most recent disconnect (a still-closing socket counts as disconnected from first sight),
+      // so a long-idle tick removes the room at once.
+      let lastLeft = -Infinity;
+      for (const p of this.seats) {
+        if (!p || p.bot || p.ws?.readyState === 1) continue;
+        if (p.emptySince === null) p.emptySince = now;
+        lastLeft = Math.max(lastLeft, p.emptySince);
+      }
+      if (now - lastLeft >= EMPTY_GRACE_MS) { this.abort(); return false; }
     }
     if (this.phase === 'over') return now - this.phaseAt < LOBBY_TTL && (this.specs.size > 0 || this.seats.some((p) => !!p?.ws));
     if (this.phase === 'lobby' && now >= this.expiresAt) return false;

@@ -30,6 +30,8 @@ export const sTick = (): void => blip(1200, 0.025, 'square', 0.12);
 export const sCreak = (): void => blip(140, 0.28, 'sawtooth', 0.18, -50);
 export const sSnap = (): void => { blip(880, 0.4, 'triangle', 0.35, 880); blip(220, 0.5, 'sine', 0.3, -100); };
 export const sJump = (): void => blip(300, 0.35, 'sine', 0.15, 500);
+/** Short, soft knock when the hard-level puck hits a wall. */
+export const sBounce = (): void => blip(210, 0.09, 'triangle', 0.22, -70);
 export const sCount = (go: boolean): void => blip(go ? 880 : 440, go ? 0.3 : 0.12, 'sine', 0.3);
 
 function loop(slot: 'hold' | 'whir', on: boolean, freq: number, type: OscillatorType, vol: number): void {

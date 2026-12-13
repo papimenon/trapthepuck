@@ -5,7 +5,12 @@
 import { CORNERS, EDGES, Vec, clampToWalls, dist, edgeClearance } from './geometry';
 import { rngNext } from './rng';
 
+/**
+ * easy: one driver at a time, puck still. standard: easy + the puck teleports every JUMP_TICKS (10 s).
+ * hard: easy + the puck drifts in a straight line and bounces off the walls with small seeded jitter.
+ */
 export type Level = 'easy' | 'standard' | 'hard';
+export const LEVELS: readonly Level[] = ['easy', 'standard', 'hard'];
 export type InputKind = 'A' | 'Bd' | 'Bu';
 export interface InputEvent { tick: number; seat: number; kind: InputKind }
 export type LinkMode = 'rope' | 'bar';
@@ -22,7 +27,10 @@ export const RATE = 40; // u per second
 export const NUDGE = 3;
 export const TAP_TICKS = 9; // 150 ms
 export const STRAIN_TICKS = 18; // 300 ms
-export const JUMP_TICKS = 30 * TICK_HZ;
+export const JUMP_TICKS = 10 * TICK_HZ; // standard: puck relocates every 10 s
+export const PUCK_SPEED = 12; // hard: u per second (trap max is RATE = 40)
+export const BOUNCE_JITTER = 0.12; // hard: max +/- radians added to the direction on each bounce
+export const PUCK_MARGIN = TRAP_R; // puck centre stays this far from every wall, so the trap can always reach it
 export const START_SLACK = 20;
 export const EPS = 0.02;
 const SOLVE_ITERS = 40;
@@ -47,6 +55,9 @@ export interface SimState {
   working: boolean[];
   capture: number;
   jumpAt: number;
+  pv: Vec; // hard: unit direction of puck travel
+  jumps: number; // puck relocations so far (standard)
+  bounces: number; // wall bounces so far (hard)
   status: 'playing' | 'won' | 'timeout';
   endTick: number;
 }
@@ -59,10 +70,12 @@ export interface Snapshot {
   tick: number; status: SimState['status']; trap: Vec; puck: Vec; links: LinkSnap[];
   driver: number; held: boolean[]; ageA: number[]; ageB: number[];
   capture: number; clockMs: number; jumpInMs: number;
+  /** Monotonic counters: a change since the previous snapshot means a relocation / wall bounce just happened. */
+  jumps: number; bounces: number;
 }
 
 export function canDrive(s: SimState, seat: number): boolean {
-  return s.level === 'easy' || s.driver === seat;
+  return s.driver === seat;
 }
 
 function wallDist(p: Vec): number { return edgeClearance(p); }
@@ -91,9 +104,10 @@ export function createSim(opts: { seed: number; level: Level; roundTicks?: numbe
     links: CORNERS.map((c) => ({ mode: 'rope' as LinkMode, L: dist(trap, c) + START_SLACK, strainUntil: -1, blockers: [] })),
     bHeld: [false, false, false], bSince: [-1, -1, -1], driver: -1, lastDrove: [-1, -1, -1],
     lastA: [-1, -1, -1], lastB: [-1, -1, -1], working: [false, false, false],
-    capture: 0, jumpAt: opts.level === 'hard' ? JUMP_TICKS : -1, status: 'playing', endTick: -1,
+    capture: 0, jumpAt: opts.level === 'standard' ? JUMP_TICKS : -1, pv: { x: 0, y: 0 }, jumps: 0, bounces: 0, status: 'playing', endTick: -1,
   };
   s.puck = samplePuck(s);
+  if (opts.level === 'hard') { const a = rngNext(s) * Math.PI * 2; s.pv = { x: Math.cos(a), y: Math.sin(a) }; }
   return s;
 }
 
@@ -155,7 +169,7 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
   const valid = (e: InputEvent): boolean => e.seat >= 0 && e.seat < 3;
   // Dry run (sequential) to find which seats actually press this tick, for the lock tie-break.
   let winner = -1;
-  if (s.level !== 'easy' && s.driver < 0) {
+  if (s.driver < 0) {
     const h = s.bHeld.slice();
     const pressed = new Set<number>();
     for (const e of events) {
@@ -172,10 +186,10 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
     if (!valid(e)) continue;
     if (e.kind === 'Bd' && !s.bHeld[e.seat]) {
       s.bHeld[e.seat] = true; s.bSince[e.seat] = tick; pressedNow.push(e.seat);
-      if (s.level !== 'easy' && s.driver < 0 && e.seat === winner) takeLock(e.seat);
+      if (s.driver < 0 && e.seat === winner) takeLock(e.seat);
     } else if (e.kind === 'Bu') release(e.seat);
   }
-  if (s.level !== 'easy' && s.driver < 0) {
+  if (s.driver < 0) {
     // Winner let go within the tick: the lock goes to the best remaining seat still holding from this tick.
     let w = -1;
     for (const d of pressedNow) if (s.bHeld[d] && (w < 0 || s.lastDrove[d] < s.lastDrove[w] || (s.lastDrove[d] === s.lastDrove[w] && d < w))) w = d;
@@ -232,11 +246,39 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
   // capture
   if (dist(s.trap, s.puck) <= CAPTURE_DIST + 1e-9) s.capture++; else s.capture = 0;
   if (s.capture >= CAPTURE_TICKS) { s.status = 'won'; s.endTick = s.tick; return; }
-  if (s.level === 'hard' && s.jumpAt >= 0 && s.tick >= s.jumpAt && s.capture === 0) {
-    s.puck = samplePuck(s);
+  if (s.level === 'standard' && s.jumpAt >= 0 && s.tick >= s.jumpAt && s.capture === 0) {
+    s.puck = samplePuck(s); // >=100u from the trap, so never inside the capture ring
     s.jumpAt = s.tick + JUMP_TICKS;
+    s.jumps++;
   }
+  // Hard: the capture check above uses the puck position from the end of the previous tick (a 0.2u lag).
+  // Kept as-is so recorded rounds replay identically.
+  if (s.level === 'hard') movePuck(s);
   if (s.tick >= s.roundTicks) { s.status = 'timeout'; s.endTick = s.tick; }
+}
+
+/** Hard: advance the puck in a straight line; reflect off each wall it reaches, nudging the heading by a seeded jitter. */
+function movePuck(s: SimState): void {
+  const step = PUCK_SPEED / TICK_HZ;
+  s.puck.x += s.pv.x * step; s.puck.y += s.pv.y * step;
+  for (let pass = 0; pass < 3; pass++) {
+    let hit = false;
+    for (const e of EDGES) {
+      const c = e.nx * (s.puck.x - e.a.x) + e.ny * (s.puck.y - e.a.y) - PUCK_MARGIN;
+      if (c >= 0) continue;
+      s.puck.x -= e.nx * c; s.puck.y -= e.ny * c; // back inside
+      const dn = s.pv.x * e.nx + s.pv.y * e.ny;
+      if (dn >= 0) continue; // already heading away (e.g. second wall of a corner)
+      let vx = s.pv.x - 2 * dn * e.nx, vy = s.pv.y - 2 * dn * e.ny;
+      const j = (rngNext(s) * 2 - 1) * BOUNCE_JITTER, cj = Math.cos(j), sj = Math.sin(j);
+      const jx = vx * cj - vy * sj, jy = vx * sj + vy * cj;
+      if (jx * e.nx + jy * e.ny > 0.05) { vx = jx; vy = jy; } // keep jitter from sending it back into the wall
+      const n = Math.hypot(vx, vy);
+      s.pv = { x: vx / n, y: vy / n };
+      s.bounces++; hit = true;
+    }
+    if (!hit) break;
+  }
 }
 
 export function snapshot(s: SimState): Snapshot {
@@ -253,7 +295,8 @@ export function snapshot(s: SimState): Snapshot {
     driver: s.driver, held: s.bHeld.slice(), ageA: s.lastA.map(ms), ageB: s.lastB.map(ms),
     capture: s.capture / TICK_HZ,
     clockMs: Math.max(0, Math.round(((s.roundTicks - s.tick) * 1000) / TICK_HZ)),
-    jumpInMs: s.level === 'hard' && s.jumpAt >= 0 ? Math.max(0, Math.round(((s.jumpAt - s.tick) * 1000) / TICK_HZ)) : -1,
+    jumpInMs: s.level === 'standard' && s.jumpAt >= 0 ? Math.max(0, Math.round(((s.jumpAt - s.tick) * 1000) / TICK_HZ)) : -1,
+    jumps: s.jumps, bounces: s.bounces,
   };
 }
 

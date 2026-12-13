@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { MatchRecord } from '../shared/protocol';
+import { migrateLegacyRecord, type MatchRecord } from '../shared/protocol';
 
 export const MATCH_ID = /^[a-f0-9]{12,64}$/;
 
@@ -15,7 +15,10 @@ export class MatchStore {
     for (const file of await readdir(this.directory)) {
       if (!file.endsWith('.json') || !MATCH_ID.test(file.slice(0, -5))) continue;
       try {
-        const record = JSON.parse(await readFile(join(this.directory, file), 'utf8')) as MatchRecord;
+        const raw = JSON.parse(await readFile(join(this.directory, file), 'utf8')) as MatchRecord;
+        if (!['easy', 'standard', 'hard'].includes(raw.level) || !Array.isArray(raw.rounds)) throw new Error('Invalid match record');
+        const record = migrateLegacyRecord(raw);
+        if (!record) { console.warn('Skipped legacy-difficulty match record (cannot be replayed):', file); continue; }
         if (record.id !== file.slice(0, -5) || !['easy', 'standard', 'hard'].includes(record.level) ||
             !Array.isArray(record.seats) || record.seats.length !== 3 ||
             !record.seats.every((s) => s && typeof s.name === 'string' && ['human', 'agent', 'auto', 'ai'].includes(s.kind)) ||

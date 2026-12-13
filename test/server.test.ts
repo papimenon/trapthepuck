@@ -34,7 +34,7 @@ async function client(headers: Record<string, string> = {}) {
   } };
 }
 const post = (payload: unknown = {}, path = '/api/matches', headers: Record<string, string> = {}) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
-const record = (): MatchRecord => ({ id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
+const record = (): MatchRecord => ({ levelScheme: 2, id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
   seats: [0, 1, 2].map((i) => ({ name: i === 0 ? '=SUM(1,2)' : 'Player', kind: 'human' })),
   rounds: [{ round: 1, seed: 42, level: 'standard', ticks: 60, roundTicks: 60, events: [{ tick: 0, seat: 0, kind: 'A' }], result: 'timeout' }],
   chat: [{ id: 1, tick: 12, round: 1, seat: 0, kind: 'human', name: '<b>x</b>', text: '<script>alert(1)</script> [go](javascript:evil)' }],
@@ -136,6 +136,50 @@ describe('HTTP and WebSocket integration', () => {
     expect(joined[2]?.seat).toBe(1);
     now = created.expiresAt;
     expect((await fetch(base + '/api/rooms/' + created.code)).status).toBe(404);
+  });
+
+  it('lets a Host watch the lobby without a seat while three agents fill all seats', async () => {
+    const { code } = await (await post()).json();
+    const host = await client(); await host.send({ t: 'join', code, kind: 'spectator' });
+    expect(app.rooms.get(code)?.filled()).toBe(0);
+    for (const n of ['A', 'B', 'C']) { const c = await client(); await c.send({ t: 'join', code, name: n, kind: 'agent' }); }
+    expect(app.rooms.get(code)?.filled()).toBe(3);
+    expect(host.messages.some((x) => x.t === 'chat' && x.m.text === 'Player3 joined')).toBe(true);
+  });
+
+  it('lets the creating Host (a seatless spectator) fill empty seats with AI, and nobody else', async () => {
+    const created = await (await post()).json();
+    expect(created.hostToken).toMatch(/^[a-f0-9]{32}$/);
+    const host = await client(), other = await client();
+    await host.send({ t: 'join', code: created.code, kind: 'spectator', token: created.hostToken });
+    await other.send({ t: 'join', code: created.code, kind: 'spectator', token: 'a'.repeat(32) });
+    await other.send({ t: 'fillai' }); expect(other.messages.at(-1)).toEqual({ t: 'err', msg: 'Player seat required' });
+    expect(app.rooms.get(created.code)?.filled()).toBe(0);
+    await host.send({ t: 'fillai' }); expect(app.rooms.get(created.code)?.filled()).toBe(0); // no connected player yet: no all-bot match
+    const agent = await client(); await agent.send({ t: 'join', code: created.code, kind: 'agent' });
+    await other.send({ t: 'fillai' }); expect(app.rooms.get(created.code)?.filled()).toBe(1);
+    await host.send({ t: 'fillai' }); expect(app.rooms.get(created.code)?.filled()).toBe(3);
+    expect(host.messages.some((x) => x.t === 'err')).toBe(false);
+  });
+
+  it('keeps hostToken private, per-room, distinct from seat tokens, and lobby-only', async () => {
+    const a = await (await post()).json(), b = await (await post()).json();
+    expect(JSON.stringify(await (await fetch(base + '/api/rooms/' + a.code)).json())).not.toContain(a.hostToken);
+    const watcher = await client(); await watcher.send({ t: 'join', code: a.code, kind: 'spectator' });
+    const player = await client(); await player.send({ t: 'join', code: a.code, kind: 'agent' });
+    const seatToken = player.messages.find((m) => m.t === 'joined')!.token as string;
+    expect(JSON.stringify([...watcher.messages, ...player.messages])).not.toContain(a.hostToken);
+    // room B's hostToken is not authority in room A; neither is a seat token
+    for (const token of [b.hostToken, seatToken]) {
+      const c = await client(); await c.send({ t: 'join', code: a.code, kind: 'spectator', token });
+      await c.send({ t: 'fillai' }); expect(c.messages.at(-1)).toEqual({ t: 'err', msg: 'Player seat required' });
+    }
+    expect(app.rooms.get(a.code)?.filled()).toBe(1);
+    // after the lobby phase the genuine hostToken is rejected too
+    const host = await client(); await host.send({ t: 'join', code: a.code, kind: 'spectator', token: a.hostToken });
+    app.rooms.get(a.code)!.phase = 'playing';
+    await host.send({ t: 'fillai' }); expect(host.messages.at(-1)).toEqual({ t: 'err', msg: 'Lobby host required' });
+    expect(app.rooms.get(a.code)?.filled()).toBe(1);
   });
 
   it('enforces host-only fills and read-only spectators over the socket', async () => {
@@ -287,6 +331,19 @@ describe('persistence, exports and leaderboard endpoints', () => {
     expect(await reloaded.get('../private')).toBeUndefined();
   });
 
+  it('migrates legacy-scheme records on load: old standard -> easy (replay-exact), old easy/hard skipped', async () => {
+    const dir = join(root, 'legacy'); await mkdir(dir, { recursive: true });
+    const legacy = (id: string, level: string) => { const { levelScheme: _drop, ...r } = record(); return { ...r, id, level, rounds: r.rounds.map((x) => ({ ...x, level })) }; };
+    await writeFile(join(dir, 'aaaaaaaaaaaa.json'), JSON.stringify(legacy('aaaaaaaaaaaa', 'standard')));
+    await writeFile(join(dir, 'bbbbbbbbbbbb.json'), JSON.stringify(legacy('bbbbbbbbbbbb', 'easy')));
+    await writeFile(join(dir, 'cccccccccccc.json'), JSON.stringify(legacy('cccccccccccc', 'hard')));
+    await writeFile(join(dir, 'dddddddddddd.json'), JSON.stringify({ ...record(), id: 'dddddddddddd', level: 'standard' })); // current scheme keeps 'standard'
+    const store = new MatchStore(dir); await store.load();
+    expect(store.records.get('aaaaaaaaaaaa')).toMatchObject({ level: 'easy', levelScheme: 2, rounds: [{ level: 'easy' }] });
+    expect(store.records.has('bbbbbbbbbbbb')).toBe(false); expect(store.records.has('cccccccccccc')).toBe(false);
+    expect(store.records.get('dddddddddddd')).toMatchObject({ level: 'standard', levelScheme: 2 });
+  });
+
   it('returns replay JSON, Markdown and CSV with safely encoded user content', async () => {
     const saved = record(); app.store.save(saved);
     expect(await (await fetch(base + '/api/replay/' + saved.id)).json()).toEqual(saved);
@@ -294,6 +351,7 @@ describe('persistence, exports and leaderboard endpoints', () => {
     const markdown = await fetch(base + '/api/matches/' + saved.id + '/export?format=markdown');
     expect(markdown.headers.get('content-disposition')).toContain('.md');
     const text = await markdown.text(); expect(text).toContain('&lt;script&gt;'); expect(text).not.toContain('<script>');
+    expect(text).toMatch(/- Player1: /); expect(text).toMatch(/\| Player\d \|/); expect(text).not.toMatch(/\bP[123]\b/);
     const csv = await (await fetch(base + '/api/export/' + saved.id + '?format=csv')).text();
     expect(csv).toContain('"input","1","0","0","A"');
     expect(csv).toContain('"chat","1","12"');

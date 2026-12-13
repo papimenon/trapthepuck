@@ -17,9 +17,12 @@ try {
     const ctx = await browser.newContext({ viewport: vp, hasTouch: vp.width < 500, isMobile: vp.width < 500 });
     const p = await ctx.newPage(); await p.goto(U); await p.fill('#name', name); return p;
   };
-  const host = await open({ width: 1280, height: 800 }, 'Ann');
-  await host.click('#host'); await host.waitForSelector('#overlay .code');
-  const code = (await host.textContent('#overlay .code')).trim();
+  // Host: gets a code but takes no seat (spectator view, no pads/input)
+  const hoster = await open({ width: 1280, height: 800 }, 'Hoster');
+  await hoster.click('#host'); await hoster.waitForSelector('#overlay .code');
+  const code = (await hoster.textContent('#overlay .code')).trim();
+  assert.ok(!(await hoster.isVisible('#chat-input')) && !(await hoster.isVisible('#pads')), 'host holds no player seat');
+  const host = await open({ width: 1280, height: 800 }, 'Ann'); await host.fill('#code', code); await host.click('#join');
   const bob = await open({ width: 1280, height: 800 }, 'Bob'); await bob.fill('#code', code); await bob.click('#join');
   const phone = await open({ width: 390, height: 844 }, 'Cy'); await phone.fill('#code', code); await phone.click('#join');
   const spec = await open({ width: 1280, height: 800 }, 'Spec'); await spec.fill('#code', code); await spec.click('#spectate');
@@ -35,6 +38,10 @@ try {
     assert.ok(await p.isVisible('#chat-log'), 'chat log visible');
   }
   assert.ok(await host.isVisible('#chat-input') && await host.isVisible('#chat-hint'), 'input + hint visible');
+  const split = await host.evaluate(() => { const b = (s) => document.querySelector(s).getBoundingClientRect(); return [b('#chat-log').height, b('#chat-input-area').height]; });
+  assert.ok(Math.abs(split[0] - 2 * split[1]) <= 1, `chat log:input is exactly 2:1, got ${split}`);
+  const seatNames = await host.evaluate(() => document.querySelector('#chat-log').innerText);
+  assert.ok(/Player\d (joined|is back)/.test(seatNames) && !/\bP\d\b/.test(seatNames), 'player labels are PlayerN');
   assert.ok(!(await spec.isVisible('#chat-input')), 'spectator cannot type');
   const pr = await host.evaluate(() => { const a = document.querySelector('#arena-wrap').getBoundingClientRect(), p = document.querySelector('#pads').getBoundingClientRect(); return [a.bottom, p.top, p.bottom, innerHeight]; });
   assert.ok(pr[1] >= pr[0] - 1 && pr[2] <= pr[3], 'pads under arena, inside viewport');
@@ -52,6 +59,8 @@ try {
   // phone peek shows the latest message; tap expands; phone can send
   assert.ok(await phone.locator('#chat-log .m', { hasText: 'hello from ann' }).isVisible(), 'phone peek shows latest message');
   await phone.tap('#chat'); await phone.waitForSelector('#chat-input', { state: 'visible' });
+  const msplit = await phone.evaluate(() => { const b = (s) => document.querySelector(s).getBoundingClientRect(); return [b('#chat-log').height, b('#chat-input-area').height]; });
+  assert.ok(Math.abs(msplit[0] - 2 * msplit[1]) <= 1, `mobile drawer log:input is 2:1, got ${msplit}`);
   await phone.screenshot({ path: `${shots}/phone-chat-open.png` });
   await send(phone, 'phone says hi');
   for (const p of [host, bob, spec]) await p.waitForFunction(() => document.querySelector('#chat-log').innerText.includes('phone says hi'));
@@ -64,11 +73,22 @@ try {
   await phone.screenshot({ path: `${shots}/phone-lobby.png` });
   await spec.screenshot({ path: `${shots}/spectator.png` });
   // into play (AI fill is not needed: 3 humans/spectator seats are filled by Ann, Bob, Cy)
+  const hosterSeesStart = hoster.waitForFunction(() => document.querySelector('#arena-state').textContent.includes('status playing'), null, { timeout: 20000 });
   await host.waitForFunction(() => document.body.dataset.view !== undefined && document.querySelector('#overlay.hidden'), null, { timeout: 15000 }).catch(() => {});
   await host.waitForTimeout(1500);
   await host.screenshot({ path: `${shots}/desktop-play.png` });
   await phone.screenshot({ path: `${shots}/phone-play.png` });
   await host.waitForFunction(() => document.querySelector('#arena-state').textContent.includes('status playing'), null, { timeout: 20000 });
+  await hosterSeesStart;
+  assert.ok(!(await hoster.isVisible('#pads')), 'host still seatless once the game starts');
+  // a fresh Host sees the AI fill button and can use it once a player is seated
+  const h2 = await open({ width: 1280, height: 800 }, 'Hoster2'); await h2.click('#host'); await h2.waitForSelector('#overlay .code');
+  assert.ok(await h2.locator('#overlay button', { hasText: 'AI' }).isVisible(), 'Host sees AI fill button');
+  const code2 = (await h2.textContent('#overlay .code')).trim();
+  const solo = await open({ width: 1280, height: 800 }, 'Solo'); await solo.fill('#code', code2); await solo.click('#join');
+  await solo.waitForSelector('#chat-input');
+  await h2.click('#overlay button:text("AI")');
+  await h2.waitForFunction(() => document.querySelector('#arena-state').textContent.includes('status playing'), null, { timeout: 25000 });
   // typing dots broadcast (snapshots carry them while playing)
   await bob.focus('#chat-input'); await bob.keyboard.type('typ');
   await host.waitForFunction(() => document.querySelector('#chat-typing').textContent.includes('…'));
@@ -76,6 +96,14 @@ try {
   await bob.fill('#chat-input', '');
   await send(bob, 'still here mid-round');
   await host.waitForFunction(() => document.querySelector('#chat-log').innerText.includes('mid-round'));
+  // mobile Host/spectator: the expanded drawer scrolls and fits the viewport with a long chat history
+  // server allows one chat per player per second, so three players send 17 each in parallel
+  await Promise.all([host, bob, solo].map(async (p, k) => { for (let i = 0; i < 17; i++) { await send(p, `bulk ${k}-${i} with some padding text so that this line wraps on a phone`); await p.waitForTimeout(1100); } }));
+  const mspec = await open({ width: 390, height: 844 }, 'MSpec'); await mspec.fill('#code', code); await mspec.click('#spectate');
+  await mspec.waitForFunction(() => document.querySelectorAll('#chat-log .m').length >= 40);
+  await mspec.tap('#chat'); await mspec.waitForFunction(() => document.body.classList.contains('chat-open'));
+  const sc = await mspec.evaluate(() => { const l = document.querySelector('#chat-log'), c = document.querySelector('#chat').getBoundingClientRect(); return { sh: l.scrollHeight, ch: l.clientHeight, top: c.top, bottom: c.bottom, vh: innerHeight }; });
+  assert.ok(sc.sh > sc.ch && sc.top >= 0 && sc.bottom <= sc.vh + 1, `mobile spectator chat scrolls inside the viewport: ${JSON.stringify(sc)}`);
   console.log('e2e chat OK');
 } catch (e) { await fail(e); }
 await browser.close(); srv.kill();

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
+import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
 import { replayRound, snapshot } from '../src/sim';
 import type { ServerMsg } from '../src/shared/protocol';
 
@@ -93,8 +93,28 @@ describe('rooms and lifecycle', () => {
     const room = makeRoom(), player = peer();
     room.join(player.ws, {}); room.fillWithAi();
     Object.defineProperty(player.ws, 'readyState', { value: 2 });
-    expect(room.update(Date.now())).toBe(false);
+    const t0 = Date.now();
+    expect(room.humans()).toBe(0); // a CLOSING socket is not a connected player...
+    expect(room.update(t0)).toBe(true); // ...but gets the same short grace as a closed one
+    expect(room.update(t0 + EMPTY_GRACE_MS + 1)).toBe(false);
     expect(room.record).toBeNull(); expect(room.round).toBe(0);
+  });
+
+  it('gives a dropped lone human a short grace period before removing the room', () => {
+    const room = makeRoom(), player = peer();
+    room.join(player.ws, {}); room.fillWithAi();
+    const t0 = Date.now();
+    room.leave(player.ws);
+    expect(room.update(t0 + EMPTY_GRACE_MS - 1)).toBe(true);
+    expect(room.update(t0 + EMPTY_GRACE_MS + 1)).toBe(false);
+  });
+  it('a human who returns inside the grace period keeps the room', () => {
+    const room = makeRoom(), player = peer();
+    room.join(player.ws, {}); const tok = room.seats[0]!.token; room.fillWithAi();
+    const t0 = Date.now(); room.leave(player.ws);
+    expect(room.update(t0 + 500)).toBe(true);
+    expect(room.join(peer().ws, { token: tok })?.seat).toBe(0);
+    expect(room.update(t0 + EMPTY_GRACE_MS * 3)).toBe(true);
   });
 
   it('refuses to record a round that never had a connected remote player', () => {
@@ -149,11 +169,23 @@ describe('rooms and lifecycle', () => {
     expect(spectator.messages.at(-1)?.t).toBe('matchend');
   });
 
+  it('keeps names per seat and never lets a tokenless join take over an existing seat', () => {
+    const room = makeRoom(), a = peer(), b = peer(), c = peer();
+    const m1 = room.join(a.ws, { name: 'claude1' })!, m2 = room.join(b.ws, { name: 'claude2' })!, m3 = room.join(c.ws, { name: 'claude3' })!;
+    expect([m1.seat, m2.seat, m3.seat]).toEqual([0, 1, 2]);
+    expect(new Set([m1.token, m2.token, m3.token]).size).toBe(3);
+    expect(room.info().seats.map((x) => x.name)).toEqual(['claude1', 'claude2', 'claude3']);
+    expect(a.ws.close).not.toHaveBeenCalled(); expect(b.ws.close).not.toHaveBeenCalled();
+    // a late tokenless joiner is a spectator and kicks nobody
+    const d = peer(); expect(room.join(d.ws, { name: 'claude3' })?.spectator).toBe(true);
+    expect(c.ws.close).not.toHaveBeenCalled();
+  });
+
   it('reconnects only with a valid token and revokes the previous socket ownership', () => {
     const room = makeRoom(), first = peer(), next = peer();
     const member = room.join(first.ws, {})!;
     expect(first.messages[0].t).toBe('joined');
-    expect(first.messages.filter((m) => m.t === 'chat').map((m) => m.m.text)).toEqual(['Work together.', 'P1 joined']);
+    expect(first.messages.filter((m) => m.t === 'chat').map((m) => m.m.text)).toEqual(['Work together.', 'Player1 joined']);
     expect(room.join(next.ws, { token: 'invalid' })).toBeNull();
     expect(room.join(next.ws, { token: member.token })?.seat).toBe(0);
     expect(first.ws.close).toHaveBeenCalledWith(4001, 'Seat reconnected');
@@ -171,7 +203,7 @@ describe('rooms and lifecycle', () => {
     room.abort();
     expect(room.record?.aborted).toBe(true);
     expect(snapshot(replayRound(room.logs[0]))).toEqual(snapshot(room.sim!));
-    expect(room.record?.chat.some((c) => c.text === 'P1 left')).toBe(true);
+    expect(room.record?.chat.some((c) => c.text === 'Player1 left')).toBe(true);
   });
 });
 

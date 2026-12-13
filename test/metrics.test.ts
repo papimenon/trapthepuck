@@ -4,7 +4,7 @@ import { computeMetrics, gini } from '../scripts/metrics';
 
 function record(): MatchRecord {
   return { id: '123456abcdef', code: 'ABCD', level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
-    seats: [0, 1, 2].map((i) => ({ name: `P${i}`, kind: 'agent' })),
+    seats: [0, 1, 2].map((i) => ({ name: `Player${i + 1}`, kind: 'agent' })),
     rounds: [{ round: 1, seed: 42, level: 'standard', roundTicks: 120, ticks: 120, result: 'timeout', events: [] }],
     chat: [], result: { won: false, round: 1, timeMs: 2000 }, chatBudget: false };
 }
@@ -18,7 +18,7 @@ describe('coordination metrics', () => {
     r.chat = [
       { id: 1, tick: 0, round: 1, seat: -1, name: '', kind: 'human', text: 'Work together.', system: true },
       { id: 2, tick: 0, round: 0, seat: 0, name: 'P0', kind: 'agent', text: 'hello team' },
-      { id: 3, tick: 1, round: 1, seat: 1, name: 'P1', kind: 'agent', text: 'try this now' },
+      { id: 3, tick: 1, round: 1, seat: 1, name: 'Player2', kind: 'agent', text: 'try this now' },
     ];
     const metrics = computeMetrics([r]); const round = metrics.matches[0].rounds[0];
     expect(round.pathEfficiency).toBeNull(); expect(round.strainPerMinute).toBe(0);

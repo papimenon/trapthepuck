@@ -25,7 +25,12 @@ export interface ChatMsg {
 export interface MatchResult { won: boolean; round: number; timeMs: number }
 export interface ParticipantChange { seat: number; name: string; kind: ParticipantKind; round: number; tick: number }
 
+/** Records written with this value use the current level scheme (easy/standard/hard as documented). */
+export const LEVEL_SCHEME = 2;
+
 export interface MatchRecord {
+  /** Absent on records saved before the difficulty revision (legacy scheme, see migrateLegacyRecord). */
+  levelScheme?: number;
   seed?: number; aborted?: boolean; participants?: ParticipantChange[];
   id: string; code: string; level: Level; quick: boolean; createdAt: number; finishedAt: number;
   seats: { name: string; kind: ParticipantKind }[];
@@ -67,4 +72,32 @@ export function cleanText(s: unknown, max: number): string {
 
 export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}
+
+/**
+ * Legacy scheme (no `levelScheme`): easy = every seat drives at once, standard = one driver / still puck,
+ * hard = one driver + puck jump every 30 s. Legacy `standard` is identical to the new `easy` (same seeded
+ * RNG draws), so it migrates losslessly and still replays exactly. Legacy `easy`/`hard` cannot be
+ * replayed by the current sim, so they return null (callers skip them; files are left untouched on disk).
+ */
+export function migrateLegacyRecord(record: MatchRecord): MatchRecord | null {
+  if (record.levelScheme === LEVEL_SCHEME) return record;
+  if (record.level !== 'standard') return null;
+  return { ...record, levelScheme: LEVEL_SCHEME, level: 'easy', rounds: record.rounds.map((r) => ({ ...r, level: 'easy' as const })) };
+}
+
+export class ReplayRecordError extends Error {}
+
+/**
+ * Validate and migrate a record opened in the replay viewer (uploaded file or fetched by id).
+ * Legacy `standard` becomes `easy`; legacy `easy`/`hard` are rejected because replaying them under the
+ * current rules would silently show a different game.
+ */
+export function prepareReplayRecord(raw: unknown): MatchRecord {
+  const r = raw as MatchRecord | null;
+  if (!r || typeof r !== 'object' || !Array.isArray(r.rounds) || typeof r.level !== 'string') throw new ReplayRecordError('Not a valid match file');
+  const migrated = migrateLegacyRecord(r);
+  if (!migrated) throw new ReplayRecordError(`This match was recorded with the retired "${r.level}" difficulty and can no longer be replayed`);
+  if (!migrated.rounds.every((x) => ['easy', 'standard', 'hard'].includes(x.level))) throw new ReplayRecordError('Not a valid match file');
+  return migrated;
 }
