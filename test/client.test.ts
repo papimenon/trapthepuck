@@ -22,7 +22,7 @@ describe('client interpolation', () => {
   });
 });
 
-import { closeAction, exportApi, parseBoot, replayApi, replayPage } from '../src/client/urls';
+import { closeAction, exportApi, lobbyPage, parseBoot, replayApi, replayPage } from '../src/client/urls';
 
 describe('client URLs', () => {
   it('uses the server routes for replay and export', () => {
@@ -31,6 +31,8 @@ describe('client URLs', () => {
     expect(exportApi('ab12', 'csv')).toBe('/api/export/ab12?format=csv');
     expect(exportApi('ab12', 'json')).toBe('/api/export/ab12?format=json');
     expect(replayPage('ab12')).toBe('/replay/?id=ab12');
+    expect(lobbyPage).toBe('/');
+    expect(parseBoot(lobbyPage.slice(1)).code).toBeNull();
   });
   it('?kind=spectator joins as a spectator, never a seat', () => {
     expect(parseBoot('?kind=spectator&code=ABCD')).toMatchObject({ code: 'ABCD', kind: 'spectator' });
@@ -89,14 +91,18 @@ describe('replay file migration', () => {
     rounds: [{ round: 1, seed: 42, level: level as 'easy', ticks: 60, events: [], result: 'timeout' }] });
   it('migrates a legacy standard file to easy', () => {
     const r = prepareReplayRecord(base('standard'));
-    expect(r).toMatchObject({ level: 'easy', levelScheme: 2, rounds: [{ level: 'easy' }] });
+    expect(r).toMatchObject({ level: 'easy', levelScheme: 3, rounds: [{ level: 'easy' }] });
+  });
+  it('opens scheme-2 standard files by pinning their 10 s interval', () => {
+    const r = prepareReplayRecord({ ...base('standard'), levelScheme: 2 });
+    expect(r).toMatchObject({ level: 'standard', levelScheme: 3, rounds: [{ jumpTicks: 600 }] });
   });
   it('rejects legacy easy/hard with a clear message', () => {
     for (const level of ['easy', 'hard']) expect(() => prepareReplayRecord(base(level))).toThrow(/retired "(easy|hard)" difficulty/);
     try { prepareReplayRecord(base('hard')); } catch (e) { expect(e).toBeInstanceOf(ReplayRecordError); }
   });
   it('keeps current-scheme records untouched and rejects junk', () => {
-    const cur = { ...base('standard'), levelScheme: 2 };
+    const cur = { ...base('standard'), levelScheme: 3 };
     expect(prepareReplayRecord(cur)).toBe(cur);
     expect(() => prepareReplayRecord(null)).toThrow(ReplayRecordError);
     expect(() => prepareReplayRecord({ level: 'easy' })).toThrow(ReplayRecordError);

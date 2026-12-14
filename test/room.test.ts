@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
+import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LEFT_GRACE_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
 import { replayRound, snapshot } from '../src/sim';
 import { CELEBRATION_MS, type ServerMsg } from '../src/shared/protocol';
 
@@ -244,7 +244,8 @@ describe('rooms and lifecycle', () => {
     const token = room.seats[0]!.token;
     win(room);
     peers.forEach((p) => room.leave(p.ws));
-    expect(room.update(Date.now() + EMPTY_GRACE_MS + 1)).toBe(true); advance(room, EMPTY_GRACE_MS + 1);
+    // Empty-room cleanup must not cut the window short (4s is past the old 3s grace, inside the 10s window).
+    expect(room.update(Date.now() + 4000)).toBe(true); advance(room, 4000);
     expect(room.phase).toBe('celebrating'); expect(room.record).toBeNull();
     const back = peer(); expect(room.join(back.ws, { token })?.seat).toBe(0);
     expect(back.messages.some((m) => m.t === 'roundend' && m.result === 'won')).toBe(true);
@@ -314,6 +315,48 @@ describe('rooms and lifecycle', () => {
     expect(room.record?.aborted).toBe(true);
     expect(snapshot(replayRound(room.logs[0]))).toEqual(snapshot(room.sim!));
     expect(room.record?.chat.some((c) => c.text === 'Player1 left')).toBe(true);
+  });
+});
+
+describe('deferred left announcement', () => {
+  const texts = (room: Room) => room.chat.map((c) => c.text);
+  it('announces left only after the grace period', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {});
+    room.leave(a.ws);
+    advance(room, LEFT_GRACE_MS - 1); expect(texts(room)).not.toContain('Player1 left');
+    advance(room, 2); expect(texts(room).filter((t) => t === 'Player1 left')).toHaveLength(1);
+    advance(room, 1000); expect(texts(room).filter((t) => t === 'Player1 left')).toHaveLength(1);
+  });
+  it('suppresses both left and back when the seat returns inside the grace', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.leave(a.ws); advance(room, 1000);
+    expect(room.join(peer().ws, { token: tok })?.seat).toBe(0);
+    advance(room, LEFT_GRACE_MS * 2);
+    expect(texts(room).some((t) => t === 'Player1 left' || t === 'Player1 is back')).toBe(false);
+  });
+  it('treats a replacement that beats the old close event as a silent reconnect', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    expect(room.join(peer().ws, { token: tok })?.seat).toBe(0); // old socket never left yet
+    room.leave(a.ws); // its late close event is ignored: seat already owned by the replacement
+    advance(room, LEFT_GRACE_MS * 2);
+    expect(texts(room).some((t) => t === 'Player1 left' || t === 'Player1 is back')).toBe(false);
+  });
+  it('flushes an expired pending left before a rejoin that beats update()', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.leave(a.ws); vi.setSystemTime(Date.now() + LEFT_GRACE_MS + 1); // no update() tick
+    room.join(peer().ws, { token: tok });
+    expect(texts(room)).toEqual(expect.arrayContaining(['Player1 left', 'Player1 is back']));
+  });
+  it('still announces back after a left that was announced', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.leave(a.ws); advance(room, LEFT_GRACE_MS + 1);
+    room.join(peer().ws, { token: tok });
+    expect(texts(room)).toEqual(expect.arrayContaining(['Player1 left', 'Player1 is back']));
   });
 });
 

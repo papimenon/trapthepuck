@@ -4,7 +4,7 @@ import { runTimeoutSequence } from './timeout';
 import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
-import { exportApi, parseBoot, replayPage } from './urls';
+import { exportApi, lobbyPage, parseBoot, replayPage } from './urls';
 import { Reconnector } from './reconnect';
 import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
@@ -63,6 +63,7 @@ const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; };
 const myName = (): string => { const n = nameEl.value.trim(); try { sessionStorage.setItem('ttp-name', n); } catch { /* ignore */ } return n; };
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
+let quickPending = false; // quick-match socket opened but not yet joined (joinArgs is unset or stale until then)
 function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, hostToken?: string): void {
   if (!tabChecked) { void tabReady.then(() => connectAndJoin(c, kind, hostToken)); return; } // never join before ownership is (re)validated
   hosting = !!hostToken;
@@ -84,7 +85,7 @@ $('host').onclick = async () => {
     connectAndJoin(r.code, 'spectator', r.hostToken);
   } catch { lobbyErr('could not host'); }
 };
-$('quick').onclick = () => { if (!tabChecked) { void tabReady.then(() => $('quick').click()); return; } lastChatId = 0; chatLog.replaceChildren(); joined = false; hosting = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
+$('quick').onclick = () => { if (!tabChecked) { void tabReady.then(() => $('quick').click()); return; } lastChatId = 0; chatLog.replaceChildren(); joined = false; hosting = false; quickPending = true; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
 $('join').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c); };
 $('spectate').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, 'spectator'); };
 $<HTMLInputElement>('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('host').click(); });
@@ -92,6 +93,7 @@ $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === '
 
 /** A join that the server rejected: drop the socket and bring the join controls back. */
 function restoreLobby(msg: string): void {
+  cancelDisconnect(); quickPending = false;
   net.close();
   net.onclose = () => {};
   overlay(null);
@@ -112,19 +114,39 @@ function showDisconnect(reason: string, retrying: boolean): void {
   });
 }
 const rc = new Reconnector({ connect: () => reconnect() });
+const OVERLAY_DELAY_MS = 1200;
+let disconnectTimer = 0, terminal = false;
+const cancelDisconnect = (): void => { clearTimeout(disconnectTimer); disconnectTimer = 0; };
 function onClosed(c: number, reason: string): void {
   if (c === 4001 && joinArgs) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; } // taken over: never reclaim on retry/Reload
   const resumable = !!joinArgs && (joinArgs.kind === 'spectator' || !!joinArgs.token);
   const d = rc.onClosed(c, reason, resumable);
-  showDisconnect(d.reason, d.retrying);
+  cancelDisconnect(); terminal = !d.retrying;
+  // Transient drops usually heal on the first retry: hold the ⚡ overlay back so they don't flash. Terminal closes show at once.
+  if (d.retrying) disconnectTimer = window.setTimeout(() => { disconnectTimer = 0; showDisconnect(d.reason, true); }, OVERLAY_DELAY_MS);
+  else showDisconnect(d.reason, false);
 }
+// ---------- liveness ----------
+const PING_MS = 5000, STALE_MS = 20_000, CONNECT_MS = 10_000;
+/** Reconnect now if the socket is gone or silent too long (backgrounded tabs and sleeping laptops stall timers). */
+function checkLive(): void {
+  // A quick-match has no room to resume, so a connect stuck past the timeout fails back to the lobby instead of re-joining anything.
+  if (quickPending && !joined && net.ws?.readyState === 0 && Date.now() - net.lastMsgAt > CONNECT_MS) { restoreLobby('connection failed'); return; }
+  if (quickPending) return;
+  if (!joinArgs || terminal || !net.ws) return; // no ws: back at the lobby, nothing to resume
+  if (net.ws.readyState === 0) { if (Date.now() - net.lastMsgAt > CONNECT_MS) rc.retryNow(); return; } // CONNECTING stuck too long
+  if (net.ws.readyState !== 1 || Date.now() - net.lastMsgAt > STALE_MS) rc.retryNow();
+}
+window.setInterval(() => { checkLive(); if (!terminal && net.ws?.readyState === 1 && joined) net.send({ t: 'ping', c: Date.now() }); }, PING_MS);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkLive(); });
+window.addEventListener('online', checkLive);
 function reconnect(): void {
   if (!joinArgs) return;
   // Resume with the token the server issued, not the one we first joined with.
   const st = store();
   const token = (st && loadToken(st, joinArgs.code)) || joinArgs.token;
-  joined = false;
-  net.close(); net.open(); net.onclose = onClosed;
+  joined = false; terminal = false;
+  net.close(); net.open(true); net.onclose = onClosed;
   net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined, token });
 }
 let cancelTimeout: () => void = () => {};
@@ -176,6 +198,8 @@ function renderEnd(): void {
     share.onclick = () => { const t = `Trap the Puck · ${m.won ? 'caught in round ' + m.round + ' (' + (m.timeMs / 1000).toFixed(1) + 's)' : 'not this time'} · ${location.origin}${replayPage(m.id)}`; void navigator.clipboard?.writeText(t).catch(() => {}); share.textContent = '✓'; };
     row.append(share);
     o.append(row);
+    // Same-tab navigation to the lobby (what the rematch fallback already does); the match socket is finished, and spectators get it too.
+    const lobby = el('a', 'lobby-link', '← lobby'); (lobby as HTMLAnchorElement).href = lobbyPage; o.append(lobby);
     if (!spectator) {
       const again = el('button', 'primary', '↻');
       again.onclick = async () => {
@@ -191,7 +215,7 @@ function renderEnd(): void {
 net.onmsg = (m: ServerMsg): void => {
   switch (m.t) {
     case 'joined':
-      joined = true; rc.onJoined(); overlay(null);
+      joined = true; quickPending = false; rc.onJoined(); cancelDisconnect(); overlay(null);
       joinArgs = { code: m.code, kind: m.spectator ? 'spectator' : (joinArgs?.kind === 'agent' || wantKind === 'agent' ? 'agent' : 'human'), token: m.token || joinArgs?.token };
       seat = m.spectator ? -1 : m.seat; spectator = m.spectator; code = m.code;
       { const st = store(); if (st) saveToken(st, m.code, m.token); }
@@ -393,7 +417,6 @@ setInterval(() => {
   mirror.textContent = stateText(st);
   mirror.dataset.state = JSON.stringify(stateJson(st));
 }, 100);
-setInterval(() => net.send({ t: 'ping', c: Date.now() }), 15000);
 
 // ---------- boot ----------
 // bfcache: drop the lease and sockets on pagehide (keeps the page eligible); on a restore, re-validate ownership before rejoining.

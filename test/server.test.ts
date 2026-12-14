@@ -34,7 +34,7 @@ async function client(headers: Record<string, string> = {}) {
   } };
 }
 const post = (payload: unknown = {}, path = '/api/matches', headers: Record<string, string> = {}) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
-const record = (): MatchRecord => ({ levelScheme: 2, id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
+const record = (): MatchRecord => ({ levelScheme: 3, id: 'abcdef123456abcdef123456', code: 'ABCD', seed: 1234, level: 'standard', quick: false, createdAt: 0, finishedAt: 1000,
   seats: [0, 1, 2].map((i) => ({ name: i === 0 ? '=SUM(1,2)' : 'Player', kind: 'human' })),
   rounds: [{ round: 1, seed: 42, level: 'standard', ticks: 60, roundTicks: 60, events: [{ tick: 0, seat: 0, kind: 'A' }], result: 'timeout' }],
   chat: [{ id: 1, tick: 12, round: 1, seat: 0, kind: 'human', name: '<b>x</b>', text: '<script>alert(1)</script> [go](javascript:evil)' }],
@@ -278,9 +278,41 @@ describe('proxy configuration', () => {
   it.each([false, true])('keys WebSocket limits by the forwarded address only with TRUST_PROXY=%s', async (trust) => {
     vi.stubEnv('TRUST_PROXY', String(trust)); await restart();
     for (let i = 0; i < 60; i++) await client({ 'x-forwarded-for': '192.0.2.1' });
-    await expect(client({ 'x-forwarded-for': '192.0.2.1' })).rejects.toThrow('403');
+    await expect(client({ 'x-forwarded-for': '192.0.2.1' })).rejects.toThrow('429');
     if (trust) await expect(client({ 'x-forwarded-for': '192.0.2.2' })).resolves.toBeDefined();
-    else await expect(client({ 'x-forwarded-for': '192.0.2.2' })).rejects.toThrow('403');
+    else await expect(client({ 'x-forwarded-for': '192.0.2.2' })).rejects.toThrow('429');
+  });
+
+  it('gives reconnects (?resume=1) their own larger budget than fresh connections', async () => {
+    await restart();
+    for (let i = 0; i < 60; i++) await client();
+    await expect(client()).rejects.toThrow('429');
+    const resume = async () => { const ws = new WebSocket(base.replace('http', 'ws') + '/ws?resume=1'); sockets.push(ws); await once(ws, 'open'); };
+    await expect(resume()).resolves.toBeUndefined();
+  });
+
+  it('caps total upgrades per IP across normal and resume pools, with a reject-reason header', async () => {
+    const lines: string[] = [];
+    await restart({ log: (l) => lines.push(l) });
+    const open = (q: string) => new Promise<{ status?: number; reason?: string }>((res) => {
+      const ws = new WebSocket(base.replace('http', 'ws') + '/ws' + q); sockets.push(ws);
+      ws.on('open', () => res({})); ws.on('unexpected-response', (_r, resp) => res({ status: resp.statusCode, reason: String(resp.headers['x-reject-reason']) }));
+      ws.on('error', () => {});
+    });
+    for (let i = 0; i < 60; i++) expect(await open('')).toEqual({});
+    for (let i = 0; i < 240; i++) expect(await open('?resume=1')).toEqual({}); // 300 total used
+    expect(await open('?resume=1')).toEqual({ status: 429, reason: 'rate-limit' });
+    expect(await open('')).toEqual({ status: 429, reason: 'rate-limit' });
+    expect(lines.some((l) => l.includes('ws reject rate-limit'))).toBe(true);
+  });
+
+  it('never logs peer-controlled close reasons', async () => {
+    const lines: string[] = [];
+    await restart({ log: (l) => lines.push(l) });
+    const c = await client(); const closed = once(c.ws, 'close');
+    c.ws.close(4000, 'SECRET-SEAT-TOKEN'); await closed;
+    await vi.waitFor(() => expect(lines.some((l) => l.includes('ws close code=4000'))).toBe(true));
+    expect(lines.join('\n')).not.toContain('SECRET-SEAT-TOKEN');
   });
 
   it.each(['prefix', 'invalid'])('does not allow %s forwarded addresses to bypass limits', async (kind) => {
@@ -339,9 +371,9 @@ describe('persistence, exports and leaderboard endpoints', () => {
     await writeFile(join(dir, 'cccccccccccc.json'), JSON.stringify(legacy('cccccccccccc', 'hard')));
     await writeFile(join(dir, 'dddddddddddd.json'), JSON.stringify({ ...record(), id: 'dddddddddddd', level: 'standard' })); // current scheme keeps 'standard'
     const store = new MatchStore(dir); await store.load();
-    expect(store.records.get('aaaaaaaaaaaa')).toMatchObject({ level: 'easy', levelScheme: 2, rounds: [{ level: 'easy' }] });
+    expect(store.records.get('aaaaaaaaaaaa')).toMatchObject({ level: 'easy', levelScheme: 3, rounds: [{ level: 'easy' }] });
     expect(store.records.has('bbbbbbbbbbbb')).toBe(false); expect(store.records.has('cccccccccccc')).toBe(false);
-    expect(store.records.get('dddddddddddd')).toMatchObject({ level: 'standard', levelScheme: 2 });
+    expect(store.records.get('dddddddddddd')).toMatchObject({ level: 'standard', levelScheme: 3 });
   });
 
   it('returns replay JSON, Markdown and CSV with safely encoded user content', async () => {
@@ -367,7 +399,41 @@ describe('persistence, exports and leaderboard endpoints', () => {
     const result = await (await fetch(base + '/api/leaderboard?kind=human&difficulty=standard')).json();
     expect(result.entries).toHaveLength(1); expect(result.entries[0].matches).toBe(3);
     expect((await (await fetch(base + '/api/leaderboard?kind=agent')).json()).entries).toEqual([]);
+    const overview = await (await fetch(base + '/api/leaderboard')).json();
+    expect(overview).toMatchObject({ total: 3, minGames: 3 });
+    expect(overview.rows[0]).toMatchObject({ rank: 1, provisional: false, matches: 3 });
+    expect(Object.keys(overview.levels)).toEqual(['easy', 'standard', 'hard']);
+    expect(overview.levels.standard.leaders).toHaveLength(1); expect(overview.levels.easy.leaders).toEqual([]);
     expect((await fetch(base + '/api/leaderboard?difficulty=bad')).status).toBe(400);
     expect((await fetch(base + '/api/leaderboard?kind=bad')).status).toBe(400);
+  });
+
+  it('shows games completed through the real room -> store path, under the page default filters', async () => {
+    const finishGame = async (kind: 'human' | 'agent') => {
+      const room = app.rooms.create('standard'), clients = [await client(), await client(), await client()];
+      for (const [i, c] of clients.entries()) await c.send({ t: 'join', code: room.code, name: `P${i}`, kind });
+      app.rooms.update(now); now += 3000; app.rooms.update(now);
+      expect(room.phase).toBe('playing');
+      // Let the real clock run: rounds time out (3 rounds), then the match is recorded by endRound -> finish.
+      for (let i = 0; i < 4000 && !room.finished; i++) { now += 250; app.rooms.update(now); }
+      expect(room.finished).toBe(true); expect(room.record?.rounds.length).toBeGreaterThan(0);
+      await app.store.flush();
+    };
+    await finishGame('human');
+    const asPage = async (kind?: string) => (await fetch(`${base}/api/leaderboard?${kind ? `kind=${kind}&` : ''}difficulty=all`)).json();
+    // The page sends no kind at all; the server defaults to every trio.
+    const noKind = () => asPage();
+    // One human game: a kind=agent filter hides it, but the default (what the page sends) shows it.
+    expect(await noKind()).toMatchObject({ total: 1, shown: 1 });
+    const agentView = await asPage('agent');
+    expect(agentView).toMatchObject({ total: 1, shown: 0 }); expect(agentView.rows).toEqual([]);
+    const all = await noKind();
+    expect(all.total).toBe(1); expect(all.rows).toHaveLength(1);
+    expect(all.rows[0]).toMatchObject({ matches: 1, wins: 0, provisional: true, rank: null, kind: 'human' });
+    await finishGame('human'); await finishGame('human');
+    expect((await noKind()).rows[0]).toMatchObject({ matches: 3, wins: 0, provisional: false, rank: 1 });
+    expect((await noKind()).levels.standard.leaders).toHaveLength(1);
+    await restart(); // persists across restarts
+    expect((await noKind()).total).toBe(3);
   });
 });

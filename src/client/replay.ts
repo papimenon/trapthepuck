@@ -42,6 +42,7 @@ function renderChat(): void {
   const tick = Math.floor(pos);
   const ri = Number(roundSel.value) + 1;
   for (const m of rec.chat) {
+    if (!m || typeof m.text !== 'string') continue; // tolerate malformed saved entries
     if (m.round > ri || (m.round === ri && m.tick > tick)) continue;
     const row = document.createElement('div'); row.className = m.system || m.seat < 0 ? 'm sys' : 'm';
     if (!m.system && m.seat >= 0) { const w = document.createElement('span'); w.className = 'who'; w.textContent = `${SEAT_GLYPHS[m.seat]} ${m.name} `; w.style.color = SEAT_COLORS[m.seat]; row.append(w); }

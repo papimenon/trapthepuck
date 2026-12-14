@@ -1,6 +1,8 @@
 /** Client-side URLs. Must match the routes in src/server/index.ts exactly. */
 export type ExportFormat = 'json' | 'md' | 'csv';
 
+/** The lobby is the app root with no ?code=, so it never auto-joins. */
+export const lobbyPage = '/';
 export const replayPage = (id: string): string => `/replay/?id=${encodeURIComponent(id)}`;
 export const replayApi = (id: string): string => `/api/replay/${encodeURIComponent(id)}`;
 export const exportApi = (id: string, format: ExportFormat): string => `/api/export/${encodeURIComponent(id)}?format=${format}`;
