@@ -15,7 +15,9 @@ export const LOBBY_TTL = 15 * 60_000;
 export const QUICK_FILL_MS = 30_000;
 export const LEAVE_FILL_MS = 10_000;
 /** Empty rooms survive this long so a dropped single human can reconnect (client retries start at 500ms). */
-export const EMPTY_GRACE_MS = 3000;
+export const EMPTY_GRACE_MS = 15_000;
+/** A dropped seat is only announced as left (and the lobby re-pushed) after this long, so quick reconnects are invisible. */
+export const LEFT_GRACE_MS = 5000;
 export const INPUT_CAP = 20;
 export const CHAT_GAP_MS = 1000;
 const COUNTDOWN_MS = 3000;
@@ -23,15 +25,18 @@ const COUNTDOWN_MS = 3000;
 export interface RoomOpts { level: Level; quick: boolean; chatBudget: boolean; roundTicks: number; fast?: boolean }
 interface Player {
   name: string; kind: ParticipantKind; ws: WebSocket | null; token: string; bot: Bot | null;
-  emptySince: number | null; lastChat: number; roundChats: number; inputWin: number[];
+  emptySince: number | null; leftAt: number | null; lastChat: number; roundChats: number; inputWin: number[];
   typingUntil: number; bHeld: boolean; pending: { at: number; kind: InputKind }[];
 }
 interface Spectator { ws: WebSocket }
 
+/** Why the server itself tore a socket down (terminate() gives no close code); read by the close logger. */
+export const closeCause = new WeakMap<WebSocket, string>();
+
 export function send(ws: WebSocket | null, message: ServerMsg): void {
   if (!ws || ws.readyState !== 1) return;
   // Bound memory for a peer that stops reading snapshots.
-  if (ws.bufferedAmount > 1024 * 1024) { ws.terminate(); return; }
+  if (ws.bufferedAmount > 1024 * 1024) { closeCause.set(ws, 'server:backpressure'); ws.terminate(); return; }
   ws.send(JSON.stringify(message));
 }
 
@@ -80,7 +85,7 @@ export class Room {
   }
   pushLobby(): void { this.bcast({ t: 'lobby', info: this.info() }); }
   private player(name: string, kind: ParticipantKind, ws: WebSocket | null, bot: Bot | null): Player {
-    return { name, kind, ws, bot, token: bot ? '' : randomBytes(24).toString('hex'), emptySince: null,
+    return { name, kind, ws, bot, token: bot ? '' : randomBytes(24).toString('hex'), emptySince: null, leftAt: null,
       lastChat: -Infinity, roundChats: 0, inputWin: [], typingUntil: 0, bHeld: false, pending: [] };
   }
   private remember(seat: number): void {
@@ -96,11 +101,16 @@ export class Room {
       if (i < 0) { send(ws, { t: 'err', msg: 'Seat token expired' }); return null; }
       const p = this.seats[i]!;
       const previous = p.ws;
-      p.ws = ws; p.emptySince = null;
+      // A rejoin inside the grace period is invisible: the 'left' was never announced, so neither is 'back'.
+      // Flush an expired pending 'left' first so the decision below sees the true announced state.
+      this.flushLeft(now);
+      // Silent if the old socket was never seen to leave (replacement beat its close event) or its 'left' is still pending.
+      const silent = !!previous || p.leftAt !== null;
+      p.ws = ws; p.emptySince = null; p.leftAt = null;
       if (ws.readyState === 1) this.hadConnectedPlayer = true;
       if (previous && previous !== ws) previous.close(4001, 'Seat reconnected');
       if (this.host < 0) this.host = i;
-      if (this.phase !== 'over') this.sys(`Player${i + 1} is back`, ws);
+      if (!silent && this.phase !== 'over') this.sys(`Player${i + 1} is back`, ws);
       this.welcome(ws, i); this.pushLobby();
       return { seat: i, token: p.token, spectator: false };
     }
@@ -137,11 +147,20 @@ export class Room {
     const i = this.seats.findIndex((p) => p?.ws === ws);
     if (i < 0) return;
     const p = this.seats[i]!;
-    p.ws = null; p.emptySince = this.now(); p.typingUntil = 0; p.pending = []; p.bHeld = false;
+    p.ws = null; p.emptySince = this.now(); p.leftAt = p.emptySince; p.typingUntil = 0; p.pending = []; p.bHeld = false;
     // This server-generated release is logged even when the player exhausted the input cap.
     if (this.phase === 'playing') this.queue.push({ tick: 0, seat: i, kind: 'Bu' });
     if (this.host === i) this.host = this.seats.findIndex((p) => !!p?.ws);
-    if (this.phase !== 'over') { this.sys(`Player${i + 1} left`); this.pushLobby(); }
+    // The 'left' message and lobby push are deferred to flushLeft() after LEFT_GRACE_MS.
+  }
+  private flushLeft(now: number, force = false): void {
+    let changed = false;
+    this.seats.forEach((p, i) => {
+      if (!p || p.leftAt === null || p.ws || (!force && now - p.leftAt < LEFT_GRACE_MS)) return;
+      p.leftAt = null;
+      if (this.phase !== 'over') { this.sys(`Player${i + 1} left`); changed = true; }
+    });
+    if (changed) this.pushLobby();
   }
   fillWithAi(): void {
     if (this.phase !== 'lobby' || !this.humans()) return;
@@ -248,11 +267,13 @@ export class Room {
   }
   abort(): void {
     if (this.finished) return;
+    this.flushLeft(this.now(), true);
     if (this.sim?.status === 'playing') this.logs.push({ round: this.round, seed: this.sim.seed, level: this.sim.level, roundTicks: this.sim.roundTicks, events: this.events, ticks: this.sim.tick, result: 'aborted' });
     this.finish(false, 0, true);
   }
   /** Global timer; false means memberships should be closed and the room removed. */
   update(now: number): boolean {
+    this.flushLeft(now);
     if (!this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
       // Grace is measured from the most recent disconnect (a still-closing socket counts as disconnected from first sight),
       // so a long-idle tick removes the room at once.

@@ -278,9 +278,41 @@ describe('proxy configuration', () => {
   it.each([false, true])('keys WebSocket limits by the forwarded address only with TRUST_PROXY=%s', async (trust) => {
     vi.stubEnv('TRUST_PROXY', String(trust)); await restart();
     for (let i = 0; i < 60; i++) await client({ 'x-forwarded-for': '192.0.2.1' });
-    await expect(client({ 'x-forwarded-for': '192.0.2.1' })).rejects.toThrow('403');
+    await expect(client({ 'x-forwarded-for': '192.0.2.1' })).rejects.toThrow('429');
     if (trust) await expect(client({ 'x-forwarded-for': '192.0.2.2' })).resolves.toBeDefined();
-    else await expect(client({ 'x-forwarded-for': '192.0.2.2' })).rejects.toThrow('403');
+    else await expect(client({ 'x-forwarded-for': '192.0.2.2' })).rejects.toThrow('429');
+  });
+
+  it('gives reconnects (?resume=1) their own larger budget than fresh connections', async () => {
+    await restart();
+    for (let i = 0; i < 60; i++) await client();
+    await expect(client()).rejects.toThrow('429');
+    const resume = async () => { const ws = new WebSocket(base.replace('http', 'ws') + '/ws?resume=1'); sockets.push(ws); await once(ws, 'open'); };
+    await expect(resume()).resolves.toBeUndefined();
+  });
+
+  it('caps total upgrades per IP across normal and resume pools, with a reject-reason header', async () => {
+    const lines: string[] = [];
+    await restart({ log: (l) => lines.push(l) });
+    const open = (q: string) => new Promise<{ status?: number; reason?: string }>((res) => {
+      const ws = new WebSocket(base.replace('http', 'ws') + '/ws' + q); sockets.push(ws);
+      ws.on('open', () => res({})); ws.on('unexpected-response', (_r, resp) => res({ status: resp.statusCode, reason: String(resp.headers['x-reject-reason']) }));
+      ws.on('error', () => {});
+    });
+    for (let i = 0; i < 60; i++) expect(await open('')).toEqual({});
+    for (let i = 0; i < 240; i++) expect(await open('?resume=1')).toEqual({}); // 300 total used
+    expect(await open('?resume=1')).toEqual({ status: 429, reason: 'rate-limit' });
+    expect(await open('')).toEqual({ status: 429, reason: 'rate-limit' });
+    expect(lines.some((l) => l.includes('ws reject rate-limit'))).toBe(true);
+  });
+
+  it('never logs peer-controlled close reasons', async () => {
+    const lines: string[] = [];
+    await restart({ log: (l) => lines.push(l) });
+    const c = await client(); const closed = once(c.ws, 'close');
+    c.ws.close(4000, 'SECRET-SEAT-TOKEN'); await closed;
+    await vi.waitFor(() => expect(lines.some((l) => l.includes('ws close code=4000'))).toBe(true));
+    expect(lines.join('\n')).not.toContain('SECRET-SEAT-TOKEN');
   });
 
   it.each(['prefix', 'invalid'])('does not allow %s forwarded addresses to bypass limits', async (kind) => {
