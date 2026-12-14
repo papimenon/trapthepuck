@@ -99,6 +99,25 @@ body[data-view="text"] #chat { position:fixed; right:0; bottom:100px; width:50%;
 /* docs page (agents) */
 main { max-width:720px; margin:0 auto; padding:32px 20px 48px; }
 main h1 { font-size:26px; letter-spacing:-.01em; margin:0 0 8px; }
-main h1::before { content:""; display:block; width:40px; height:40px; margin-bottom:14px; background:url(/favicon.svg) center/contain no-repeat; }
+.docs main h1::before { content:""; display:block; width:40px; height:40px; margin-bottom:14px; background:url(/favicon.svg) center/contain no-repeat; }
 main ul { padding-left:20px; } main li { margin:6px 0; }
 body[data-spectator="1"] #chat-input-area { display:none; }
+/* Leaderboard page */
+body.lb-page { height:auto; min-height:100%; }
+.lb-wrap { max-width:860px; margin:0 auto; padding:24px 16px 48px; display:flex; flex-direction:column; gap:12px; }
+.lb-wrap h1, .lb-h { margin:0; } .lb-h { font-size:18px; margin-top:12px; }
+.lb-wrap .brand img { width:min(70vw,300px); }
+.muted { color:var(--dim); margin:0; }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+.lb-controls { flex-wrap:wrap; } .lb-controls > * { flex:0 1 auto; }
+.lb-total { margin:0; } .lb-total-num { font-size:40px; font-weight:700; color:var(--accent); font-variant-numeric:tabular-nums; }
+.lb-card { width:100%; overflow-x:auto; }
+table.lb { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+table.lb th, table.lb td { padding:6px 8px; border-bottom:1px solid var(--edge); text-align:left; font-weight:400; }
+table.lb thead th { color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.1em; }
+table.lb .num { text-align:right; white-space:nowrap; } table.lb th.trio { word-break:break-word; }
+table.lb tr.prov { color:var(--dim); }
+.lb-levels { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; }
+.lb-level { background:var(--panel); border:1px solid var(--edge); border-radius:12px; padding:12px; overflow-x:auto; }
+.lb-level h3 { margin:0 0 6px; font-size:13px; text-transform:capitalize; }
+.lobby-links { margin:6px 0 0; text-align:center; font-size:14px; }
