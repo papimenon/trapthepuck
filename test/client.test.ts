@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSim, snapshot, stepSim } from '../src/sim';
+import { launchConfetti, CONFETTI_PIECES, CONFETTI_MAX_MS } from '../src/client/confetti';
 import { runTimeoutSequence } from '../src/client/timeout';
 import { borderColor, interpSnap } from '../src/client/render';
 
@@ -144,5 +145,30 @@ describe('timeout sequence', () => {
     vi.advanceTimersByTime(2500); cancel(); vi.advanceTimersByTime(10_000);
     expect(log).toEqual(['timed', '3']);
     vi.useRealTimers();
+  });
+});
+
+describe('confetti', () => {
+  const fake = (reduced: boolean) => {
+    const timers: { fn: () => void; ms: number; live: boolean }[] = [];
+    const mk = () => ({ className: '', style: { setProperty: () => {} }, kids: [] as unknown[], removed: false,
+      setAttribute() {}, append(...n: unknown[]) { this.kids.push(...n); }, remove() { this.removed = true; } });
+    const mounted: ReturnType<typeof mk>[] = [];
+    const deps = { create: mk, mount: (l: any) => mounted.push(l), reducedMotion: () => reduced, random: () => 0.5,
+      setTimeout: (fn: () => void, ms: number) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+      clearTimeout: (h: any) => { h.live = false; } };
+    return { deps: deps as unknown as Parameters<typeof launchConfetti>[0], timers, mounted };
+  };
+  it('mounts a layer of pieces and removes it after the animation', () => {
+    const f = fake(false); const stop = launchConfetti(f.deps);
+    expect(stop).not.toBeNull(); expect(f.mounted).toHaveLength(1);
+    expect(f.mounted[0].className).toBe('confetti'); expect(f.mounted[0].kids).toHaveLength(CONFETTI_PIECES);
+    expect(f.timers[0].ms).toBe(CONFETTI_MAX_MS); f.timers[0].fn(); expect(f.mounted[0].removed).toBe(true);
+  });
+  it('skips entirely under prefers-reduced-motion', () => {
+    const f = fake(true); expect(launchConfetti(f.deps)).toBeNull(); expect(f.mounted).toHaveLength(0);
+  });
+  it('cancel removes the layer immediately and only once', () => {
+    const f = fake(false); const stop = launchConfetti(f.deps)!; stop(); expect(f.mounted[0].removed).toBe(true); expect(f.timers[0].live).toBe(false);
   });
 });

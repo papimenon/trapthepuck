@@ -6,7 +6,7 @@ import {
 } from '../sim';
 import { roundSeed } from '../sim/rng';
 import {
-  CHAT_BUDGET, CHAT_MAX, LEVEL_SCHEME, TIMEOUT_BETWEEN_MS, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
+  CELEBRATION_MS, CHAT_BUDGET, CHAT_MAX, LEVEL_SCHEME, TIMEOUT_BETWEEN_MS, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
   type ParticipantKind, type ParticipantChange, type Phase, ROUNDS, type SeatInfo, type ServerMsg, cleanText,
 } from '../shared/protocol';
 import { type AiApi, type Bot, type BotFactory, stubBot, viewFor } from './bot';
@@ -43,6 +43,7 @@ export class Room {
   round = 0; sim: SimState | null = null; events: InputEvent[] = []; queue: InputEvent[] = [];
   logs: RoundLog[] = []; chat: ChatMsg[] = []; chatId = 0; matchSeed: number;
   participants: ParticipantChange[] = [];
+  winTimeMs = 0;
   fillAt = 0; phaseAt = 0; simClock = 0; lastSnapAt = 0; countN = 0; host = -1;
   onFinish: (m: MatchRecord) => void = () => {};
   finished = false; record: MatchRecord | null = null; id = randomBytes(12).toString('hex');
@@ -226,8 +227,17 @@ export class Room {
     const timeMs = Math.round(s.endTick * 1000 / TICK_HZ);
     this.bcast({ t: 'roundend', round: this.round, result, timeMs });
     this.sys(result === 'won' ? 'Done' : 'Time');
-    if (result === 'won' || this.round >= ROUNDS) this.finish(result === 'won', timeMs);
+    if (result === 'won') this.startCelebration(now, timeMs);
+    else if (this.round >= ROUNDS) this.finish(false, timeMs);
     else { this.phase = 'between'; this.phaseAt = now; this.pushLobby(); }
+  }
+  /** Success only: keep the match open for CELEBRATION_MS (chat allowed), then finish() as before. Runs once per match. */
+  private startCelebration(now: number, timeMs: number): void {
+    if (this.phase === 'celebrating' || this.finished) return;
+    this.phase = 'celebrating'; this.phaseAt = now; this.winTimeMs = timeMs;
+    for (const p of this.seats) if (p) { p.roundChats = 0; p.lastChat = -Infinity; }
+    this.sys(`You trapped the puck! For the next ${CELEBRATION_MS / 1000} seconds you may optionally send a short celebratory message to your teammates, or just enjoy it.`);
+    this.pushLobby();
   }
   finish(won: boolean, timeMs: number, aborted = false): void {
     if (this.finished) return;
@@ -248,6 +258,7 @@ export class Room {
   }
   abort(): void {
     if (this.finished) return;
+    if (this.phase === 'celebrating') { this.finish(true, this.winTimeMs); return; } // the win already happened
     if (this.sim?.status === 'playing') this.logs.push({ round: this.round, seed: this.sim.seed, level: this.sim.level, roundTicks: this.sim.roundTicks, events: this.events, ticks: this.sim.tick, result: 'aborted' });
     this.finish(false, 0, true);
   }
@@ -278,6 +289,7 @@ export class Room {
       else if (left !== this.countN) { this.countN = left; this.bcast({ t: 'countdown', n: left }); }
       return true;
     }
+    if (this.phase === 'celebrating') { if (now - this.phaseAt >= CELEBRATION_MS) this.finish(true, this.winTimeMs); return true; }
     if (this.phase === 'between') { if (now - this.phaseAt >= TIMEOUT_BETWEEN_MS) this.startRound(now); return true; }
     const s = this.sim!;
     for (let i = 0; i < 3; i++) {

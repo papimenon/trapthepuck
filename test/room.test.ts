@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
 import { replayRound, snapshot } from '../src/sim';
-import type { ServerMsg } from '../src/shared/protocol';
+import { CELEBRATION_MS, type ServerMsg } from '../src/shared/protocol';
 
 export function peer() {
   const messages: ServerMsg[] = [];
@@ -160,13 +160,66 @@ describe('rooms and lifecycle', () => {
     expect(room.logs.map((l) => replayRound(l).status)).toEqual(['timeout', 'timeout', 'timeout']);
   });
 
-  it('finishes immediately on a capture and sends the result to a late spectator', () => {
-    const room = makeRoom(); start(room);
+  it('holds a captured match open for CELEBRATION_MS, then finishes with the win', () => {
+    const room = makeRoom(), peers = start(room), finish = vi.fn(); room.onFinish = finish;
     room.sim!.puck = { ...room.sim!.trap };
     advance(room, 500); advance(room, 500);
+    expect(room.phase).toBe('celebrating'); expect(finish).not.toHaveBeenCalled(); expect(room.record).toBeNull();
+    expect(peers[0].messages.some((m) => m.t === 'chat' && m.m.system && /celebrat/.test(m.m.text))).toBe(true);
+    const at = (room as any).phaseAt as number;
+    vi.setSystemTime(at + CELEBRATION_MS - 1); room.update(Date.now()); expect(room.phase).toBe('celebrating');
+    vi.setSystemTime(at + CELEBRATION_MS); room.update(Date.now());
+    expect(room.phase).toBe('over'); expect(finish).toHaveBeenCalledTimes(1);
     expect(room.record?.result).toEqual({ won: true, round: 1, timeMs: 1000 });
+    room.update(Date.now() + 60_000); expect(finish).toHaveBeenCalledTimes(1);
     const spectator = peer(); room.join(spectator.ws, { kind: 'spectator' });
     expect(spectator.messages.at(-1)?.t).toBe('matchend');
+  });
+
+  it('delivers celebratory chat during the window and rejects it afterwards', () => {
+    const room = makeRoom(), peers = start(room);
+    room.sim!.puck = { ...room.sim!.trap };
+    advance(room, 500); advance(room, 500);
+    expect(room.chatFrom(0, 'GG!')).toBe(true);
+    advance(room, 1000); expect(room.chatFrom(1, 'nice one')).toBe(true);
+    expect(peers[2].messages.filter((m) => m.t === 'chat' && !m.m.system).map((m) => (m as any).m.text)).toEqual(['GG!', 'nice one']);
+    advance(room, CELEBRATION_MS); expect(room.phase).toBe('over');
+    expect(room.chatFrom(2, 'late')).toBe(false);
+    expect(room.record?.chat.filter((c) => !c.system).map((c) => c.text)).toEqual(['GG!', 'nice one']);
+  });
+
+  it('does not celebrate on timeout, abort, or an empty room', () => {
+    const room = makeRoom(); start(room);
+    for (let i = 0; i < 360; i++) advance(room, 500);
+    expect(room.phase).toBe('between');
+    const r3 = makeRoom(), p3 = start(r3);
+    for (let round = 1; round <= 3; round++) { for (let i = 0; i < 360; i++) advance(r3, 500); if (round < 3) advance(r3, 5000); }
+    expect(r3.phase).toBe('over'); expect(r3.record?.result.won).toBe(false); void p3;
+    const r4 = makeRoom(), p4 = start(r4); r4.abort();
+    expect(r4.phase).toBe('over'); expect(r4.record?.aborted).toBe(true);
+    const r5 = makeRoom(), p5 = start(r5);
+    p5.forEach((p) => r5.leave(p.ws)); advance(r5, EMPTY_GRACE_MS + 1);
+    expect(r5.record?.aborted).toBe(true); expect(r5.record?.result.won).toBe(false); void p4;
+  });
+
+  it('does not double-fire the celebration or the finish', () => {
+    const room = makeRoom(), peers = start(room), finish = vi.fn(); room.onFinish = finish;
+    room.sim!.puck = { ...room.sim!.trap };
+    advance(room, 500); advance(room, 500);
+    for (let i = 0; i < 10; i++) advance(room, 500);
+    const cheers = peers[0].messages.filter((m) => m.t === 'chat' && m.m.system && /celebrat/.test(m.m.text));
+    expect(cheers).toHaveLength(1);
+    expect(peers[0].messages.filter((m) => m.t === 'roundend')).toHaveLength(1);
+    advance(room, CELEBRATION_MS); advance(room, CELEBRATION_MS);
+    expect(finish).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a won match as a win if everyone leaves during the celebration', () => {
+    const room = makeRoom(), peers = start(room);
+    room.sim!.puck = { ...room.sim!.trap };
+    advance(room, 500); advance(room, 500);
+    peers.forEach((p) => room.leave(p.ws)); advance(room, EMPTY_GRACE_MS + 1);
+    expect(room.record?.result.won).toBe(true); expect(room.record?.aborted).toBe(false);
   });
 
   it('keeps names per seat and never lets a tokenless join take over an existing seat', () => {
