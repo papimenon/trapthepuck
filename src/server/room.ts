@@ -131,6 +131,7 @@ export class Room {
       send(ws, { t: 'round', round: this.round, rounds: ROUNDS, level: this.opts.level, roundTicks: this.sim.roundTicks });
       send(ws, { t: 'snap', s: snapshot(this.sim), round: this.round, typing: this.typing() });
     }
+    if (this.phase === 'celebrating') send(ws, { t: 'roundend', round: this.round, result: 'won', timeMs: this.winTimeMs });
     if (this.record) send(ws, { t: 'matchend', id: this.id, result: this.record.result, level: this.opts.level, code: this.code });
   }
   leave(ws: WebSocket): void {
@@ -156,7 +157,7 @@ export class Room {
     this.sys(previous ? `Player${i + 1} replaced` : `Player${i + 1} joined`);
   }
   private backfill(now: number): void {
-    if (this.phase === 'over' || !this.humans()) return;
+    if (this.phase === 'over' || this.phase === 'celebrating' || !this.humans()) return; // the roster is frozen once the match is won
     for (let i = 0; i < 3; i++) {
       const p = this.seats[i];
       if (p && !p.bot && !p.ws && p.emptySince !== null && now - p.emptySince >= LEAVE_FILL_MS) {
@@ -179,7 +180,7 @@ export class Room {
   }
   chatFrom(seat: number, raw: string): boolean {
     const p = this.seats[seat];
-    if (!p || this.phase === 'over') return false;
+    if (!p || this.phase === 'over' || this.celebrationEnded()) return false;
     const text = cleanText(raw, CHAT_MAX), now = this.now();
     if (!text || now - p.lastChat < CHAT_GAP_MS || (this.opts.chatBudget && p.roundChats >= CHAT_BUDGET)) return false;
     p.lastChat = now; p.roundChats++; p.typingUntil = 0;
@@ -188,10 +189,12 @@ export class Room {
     this.bcast({ t: 'chat', m, left: this.opts.chatBudget ? CHAT_BUDGET - p.roundChats : undefined });
     return true;
   }
+  /** True once the celebration deadline has passed, even before update() has finished the match. */
+  private celebrationEnded(): boolean { return this.phase === 'celebrating' && this.now() - this.phaseAt >= CELEBRATION_MS; }
   typing(): boolean[] { const now = this.now(); return this.seats.map((p) => !!p && p.typingUntil > now); }
   setTyping(seat: number, on: boolean): void {
     const p = this.seats[seat];
-    if (p && this.phase !== 'over') p.typingUntil = on ? this.now() + 3000 : 0;
+    if (p && this.phase !== 'over' && !this.celebrationEnded()) p.typingUntil = on ? this.now() + 3000 : 0;
   }
   aiApi(seat: number): AiApi {
     return {
@@ -264,7 +267,8 @@ export class Room {
   }
   /** Global timer; false means memberships should be closed and the room removed. */
   update(now: number): boolean {
-    if (!this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
+    // A won match keeps its room through the celebration deadline (then update() records the win once).
+    if (this.phase !== 'celebrating' && !this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
       // Grace is measured from the most recent disconnect (a still-closing socket counts as disconnected from first sight),
       // so a long-idle tick removes the room at once.
       let lastLeft = -Infinity;

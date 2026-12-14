@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSim, snapshot, stepSim } from '../src/sim';
-import { launchConfetti, CONFETTI_PIECES, CONFETTI_MAX_MS } from '../src/client/confetti';
+import { createCelebration, launchConfetti, CONFETTI_PIECES, CONFETTI_MAX_MS } from '../src/client/confetti';
 import { runTimeoutSequence } from '../src/client/timeout';
 import { borderColor, interpSnap } from '../src/client/render';
 
@@ -169,6 +169,20 @@ describe('confetti', () => {
     const f = fake(true); expect(launchConfetti(f.deps)).toBeNull(); expect(f.mounted).toHaveLength(0);
   });
   it('cancel removes the layer immediately and only once', () => {
-    const f = fake(false); const stop = launchConfetti(f.deps)!; stop(); expect(f.mounted[0].removed).toBe(true); expect(f.timers[0].live).toBe(false);
+    const f = fake(false); const clears = vi.spyOn(f.deps, 'clearTimeout'); const stop = launchConfetti(f.deps)!;
+    const remove = vi.spyOn(f.mounted[0], 'remove');
+    stop(); stop(); f.timers[0].fn();
+    expect(remove).toHaveBeenCalledTimes(1); expect(clears).toHaveBeenCalledTimes(1); expect(f.timers[0].live).toBe(false);
+  });
+  it('celebration fires once per won round despite repeated roundend (reconnect) and ends on matchend', () => {
+    const stops: ReturnType<typeof vi.fn>[] = []; const launch = vi.fn(() => { const s = vi.fn(); stops.push(s); return s; });
+    const c = createCelebration(launch);
+    expect(c.won(1)).toBe(true); expect(c.won(1)).toBe(false); expect(launch).toHaveBeenCalledTimes(1);
+    c.end(); c.end(); expect(stops[0]).toHaveBeenCalledTimes(1);
+    expect(c.won(1)).toBe(false); // a replayed roundend after matchend must not restart effects
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+  it('celebration tolerates a skipped (reduced-motion) launch', () => {
+    const c = createCelebration(() => null); expect(c.won(2)).toBe(true); expect(() => c.end()).not.toThrow();
   });
 });

@@ -44,3 +44,12 @@ export function browserConfetti(): (() => void) | null {
     random: Math.random,
   });
 }
+
+/** Starts confetti at most once per won round, however often the server repeats `roundend` (reconnects). */
+export function createCelebration(launch: () => (() => void) | null = browserConfetti) {
+  let round = -1, stop: (() => void) | null = null;
+  return {
+    won(r: number): boolean { if (r === round) return false; round = r; stop?.(); stop = launch(); return true; },
+    end(): void { stop?.(); stop = null; },
+  };
+}
