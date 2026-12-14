@@ -4,7 +4,7 @@ import { runTimeoutSequence } from './timeout';
 import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
-import { exportApi, parseBoot, replayPage } from './urls';
+import { exportApi, lobbyPage, parseBoot, replayPage } from './urls';
 import { Reconnector } from './reconnect';
 import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
@@ -196,6 +196,8 @@ function renderEnd(): void {
     share.onclick = () => { const t = `Trap the Puck · ${m.won ? 'caught in round ' + m.round + ' (' + (m.timeMs / 1000).toFixed(1) + 's)' : 'not this time'} · ${location.origin}${replayPage(m.id)}`; void navigator.clipboard?.writeText(t).catch(() => {}); share.textContent = '✓'; };
     row.append(share);
     o.append(row);
+    // Same-tab navigation to the lobby (what the rematch fallback already does); the match socket is finished, and spectators get it too.
+    const lobby = el('a', 'lobby-link', '← lobby'); (lobby as HTMLAnchorElement).href = lobbyPage; o.append(lobby);
     if (!spectator) {
       const again = el('button', 'primary', '↻');
       again.onclick = async () => {
