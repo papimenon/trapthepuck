@@ -78,7 +78,7 @@ export function TableView({ view, dataset, domainId, onSelect }: { view: View; d
           { key: 'stage', header: 'Stage', value: (r) => r.stage },
           { key: 'investor', header: 'Investor', value: (r) => iMap.get(r.investorId)?.name ?? '' },
           { key: 'role', header: 'Role', value: (r) => r.role },
-          { key: 'amount', header: 'Round amount', numeric: true, value: (r) => r.amountUsd, render: (r) => (r.amountUsd === null ? <span className="unknown">unknown</span> : <>{r.amountDisputed ? '⚠ ' : ''}{formatUsd(r.amountUsd)}</>) },
+          { key: 'amount', header: 'Round amount', numeric: true, value: (r) => r.amountUsd, render: (r) => (r.amountDisputed ? <span className="disputed" title={r.amountCandidates.map((c) => formatUsd(c.value)).join(' vs ')}>⚠ disputed ({r.amountCandidates.map((c) => formatUsd(c.value)).join(' / ')})</span> : r.amountUsd === null ? <span className="unknown">unknown</span> : <>{formatUsd(r.amountUsd)}</>) },
           { key: 'status', header: 'Amount status', value: (r) => (r.amountDisputed ? 'disputed' : (r.amountStatus ?? 'unknown')) },
           { key: 'sources', header: 'Sources', numeric: true, value: (r) => r.sourceCount },
         ]} />

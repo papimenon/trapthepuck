@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DATASET } from './data';
 import { diffParticipations } from './domain/changes';
-import { compareInvestors } from './domain/compare';
+import { activeComparison, compareInvestors, nextCompareId } from './domain/compare';
 import { flagWrongEdge, type MergeIntent } from './domain/corrections';
 import { participationsCsv } from './domain/csv';
 import { cloneFilters, domainDefaultFilters, sanitizeFilters } from './domain/filters';
@@ -10,7 +10,8 @@ import { buildKnowledge } from './domain/knowledge';
 import { computeLayout, type Positions } from './domain/layout';
 import { agentProgress, planRun, type RunMode, type RunPlan } from './domain/run';
 import { searchEntities } from './domain/search';
-import { KEYS, loadJSON, saveJSON } from './domain/storage';
+import { KEYS, loadValidated, saveJSON } from './domain/storage';
+import { isDraftDomain, isMergeIntent, isUserClaim, sanitizePresets, validList } from './domain/validate';
 import { globalTiers, buildView } from './domain/view';
 import { momentumLabel } from './domain/metrics';
 import { buildWiki } from './domain/wiki';
@@ -59,7 +60,7 @@ const LAG_STEPS = 3;
 
 export function App() {
   const dataset = DATASET;
-  const [customDomains, setCustomDomains] = useState<Domain[]>(() => loadJSON<Domain[]>(KEYS.customDomains, []));
+  const [customDomains, setCustomDomains] = useState<Domain[]>(() => loadValidated(KEYS.customDomains, (r) => validList<Domain>(r, isDraftDomain)));
   const domains = useMemo(() => [...dataset.domains, ...customDomains], [dataset, customDomains]);
   const [domainId, setDomainId] = useState(dataset.domains[0]!.id);
   const domain = domains.find((d) => d.id === domainId) ?? domains[0]!;
@@ -68,7 +69,7 @@ export function App() {
   const [filterMap, setFilterMap] = useState<Record<string, FilterState>>({});
   const filters = filterMap[domain.id] ?? domainDefaultFilters(domain);
   const setFilters = (f: FilterState) => setFilterMap((m) => ({ ...m, [domain.id]: f }));
-  const [presets, setPresets] = useState<Record<string, FilterState>>(() => loadJSON<Record<string, FilterState>>(KEYS.presets, {}));
+  const [presets, setPresets] = useState<Record<string, FilterState>>(() => loadValidated(KEYS.presets, (r) => sanitizePresets(r, domainDefaultFilters(undefined))));
 
   const [tab, setTab] = useState<Tab>('Map');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -79,8 +80,8 @@ export function App() {
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
 
-  const [corrections, setCorrections] = useState<Claim[]>(() => loadJSON<Claim[]>(KEYS.corrections, []));
-  const [mergeIntents, setMergeIntents] = useState<MergeIntent[]>(() => loadJSON<MergeIntent[]>(KEYS.mergeIntents, []));
+  const [corrections, setCorrections] = useState<Claim[]>(() => loadValidated(KEYS.corrections, (r) => validList<Claim>(r, isUserClaim)));
+  const [mergeIntents, setMergeIntents] = useState<MergeIntent[]>(() => loadValidated(KEYS.mergeIntents, (r) => validList<MergeIntent>(r, isMergeIntent)));
   const [runClaims, setRunClaims] = useState<Claim[]>([]);
   const [runState, setRunState] = useState<RunState>(IDLE);
   const [appearAt, setAppearAt] = useState<Map<string, number>>(new Map());
@@ -107,12 +108,16 @@ export function App() {
   const changes = useMemo(() => diffParticipations(domParts(kPrev), domParts(kNow)), [kPrev, kNow, domParts]);
   const changeCount = { startups: changes.newStartups.size, investors: changes.newInvestors.size, edges: changes.newEdges.size };
 
+  const investorIds = useMemo(() => new Set(dataset.investors.map((i) => i.id)), [dataset]);
+  const activePair = activeComparison(selectedId, compareId, investorIds);
+  const pairA = activePair?.a;
+  const pairB = activePair?.b;
   const comparison = useMemo(
-    () => (selectedId && compareId ? compareInvestors(selectedId, compareId, view.result.participations) : null),
-    [selectedId, compareId, view.result.participations],
+    () => (pairA && pairB ? compareInvestors(pairA, pairB, view.result.participations) : null),
+    [pairA, pairB, view.result.participations],
   );
-  const compareState: CompareState | null = comparison && selectedId && compareId
-    ? { a: selectedId, b: compareId, shared: new Set(comparison.shared), onlyA: new Set(comparison.onlyA), onlyB: new Set(comparison.onlyB) }
+  const compareState: CompareState | null = comparison && activePair
+    ? { a: activePair.a, b: activePair.b, shared: new Set(comparison.shared), onlyA: new Set(comparison.onlyA), onlyB: new Set(comparison.onlyB) }
     : null;
 
   const wikiPages = useMemo(() => (isDraft ? [] : buildWiki(dataset, domain, kNow, tiers, dataset.referenceDate)), [isDraft, dataset, domain, kNow, tiers]);
@@ -186,7 +191,10 @@ export function App() {
   };
 
   // ---------- actions ----------
-  const select = (id: string | null) => { setSelectedId(id); if (!id) setCompareId(null); };
+  const select = (id: string | null) => {
+    setCompareId((c) => nextCompareId(selectedId, id, c));
+    setSelectedId(id);
+  };
   const searchHits = useMemo(() => searchEntities(query, domainStartups, dataset.investors.filter((i) => domParts(kNow).some((p) => p.investorId === i.id))), [query, domainStartups, dataset.investors, domParts, kNow]);
   const visibleIds = useMemo(() => new Set(view.nodes.map((n) => n.id)), [view.nodes]);
   const pickHit = (id: string) => {
@@ -282,7 +290,7 @@ export function App() {
   return (
     <div className="app">
       <a className="skip" href="#main">Skip to main content</a>
-      <header className="header">
+      <header className="header" inert={showNew || undefined}>
         <div className="brand">
           <Logo size={44} />
           <div>
@@ -326,11 +334,11 @@ export function App() {
         </nav>
       </header>
 
-      <div className="banner" role="note">
+      <div className="banner" role="note" inert={showNew || undefined}>
         <strong>Illustrative sample data.</strong> Every startup, investor, round and source here is fictional and bundled with the app. Runs are simulated. Nothing is a real-world claim.
       </div>
 
-      <div className={`layout${showSidebar ? '' : ' layout-wide'}${selectedId && showSidebar ? ' has-detail' : ''}`}>
+      <div inert={showNew || undefined} className={`layout${showSidebar ? '' : ' layout-wide'}${selectedId && showSidebar ? ' has-detail' : ''}`}>
         {showSidebar && (
           <div className="sidebar">
             <section className="panel domain-card" aria-labelledby="dom-h">
@@ -411,7 +419,7 @@ export function App() {
         <NewDomainDialog existingIds={domains.map((d) => d.id)} onCancel={() => setShowNew(false)}
           onCreate={(d) => { const next = [...customDomains, d]; setCustomDomains(next); saveJSON(KEYS.customDomains, next); setShowNew(false); setTab('Map'); switchDomain(d.id); }} />
       )}
-      <footer className="footer">
+      <footer className="footer" inert={showNew || undefined}>
         <Chip tone="teal">local-first</Chip> Your filters, presets, corrections, drafts and library metadata live in this browser (localStorage). No accounts, no tracking, no external API calls; the bundled sample data and simulated runs never leave your machine. Every fact keeps its source, retrieval date and confidence, and user corrections always outrank sources.
       </footer>
     </div>

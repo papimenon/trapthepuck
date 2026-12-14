@@ -1,4 +1,4 @@
-import type { Claim, ClaimStatus, Dataset, Participation, Round } from '../types';
+import type { Claim, Dataset, Participation, Round } from '../types';
 import { mergeClaims, type MergedAmountFact, type MergedParticipationFact, type MergeResult } from './merge';
 
 export interface Knowledge {
@@ -34,8 +34,9 @@ export function buildKnowledge(dataset: Pick<Dataset, 'rounds'>, claims: Claim[]
   const participations: Participation[] = promoted.map((f) => {
     const round = roundById.get(f.roundId)!;
     const amt = amountFacts.get(f.roundId);
-    const usable: ClaimStatus[] = ['promoted', 'disputed'];
-    const known = amt !== undefined && amt.value !== null && usable.includes(amt.status);
+    // Only a PROMOTED amount may feed the graph (sizing, totals, filters). Disputed / proposed amounts stay unknown
+    // in the graph; the competing values are kept separately (amountCandidates) for the hover display.
+    const known = amt !== undefined && amt.value !== null && amt.status === 'promoted';
     const claimIds = [...f.claimIds, ...(amt?.claimIds ?? [])];
     const sourceIds = new Set<string>();
     for (const id of claimIds) {

@@ -23,3 +23,17 @@ export function coInvestors(investorId: string, parts: Participation[]): { inves
   }
   return [...counts.entries()].map(([id, n]) => ({ investorId: id, sharedRounds: n })).sort((x, y) => y.sharedRounds - x.sharedRounds || (x.investorId < y.investorId ? -1 : 1));
 }
+
+/**
+ * Comparison only makes sense between two investors. Whenever the selection changes (to anything, including a startup
+ * or another investor) the previous comparison is cleared so it can never linger against a non-investor.
+ */
+export function nextCompareId(prevSelectedId: string | null, nextSelectedId: string | null, compareId: string | null): string | null {
+  return nextSelectedId !== null && nextSelectedId === prevSelectedId ? compareId : null;
+}
+
+/** A comparison is active only if both ends are investors and differ. */
+export function activeComparison(selectedId: string | null, compareId: string | null, investorIds: Set<string>): { a: string; b: string } | null {
+  if (!selectedId || !compareId || selectedId === compareId) return null;
+  return investorIds.has(selectedId) && investorIds.has(compareId) ? { a: selectedId, b: compareId } : null;
+}

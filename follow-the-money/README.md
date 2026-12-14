@@ -48,8 +48,8 @@ Relations in the MVP are `round_participation` (investor + role) and `round_amou
 1. Claims a reviewer already marked `rejected` are ignored.
 2. **User corrections outrank everything** (the latest user claim for a fact wins; agreeing claims become promoted, others rejected).
 3. A participation claim is **promoted** with **one primary source** (regulatory filing, licensed database) **or two independent secondary sources** (distinct publishers; company/investor press, major news, trade press – blogs/social never count). Same-publisher repeats are *corroborated*, a lone secondary source is *proposed*.
-4. Amounts that differ by **more than 20 %** (measured against the larger value) are **disputed**; both values are kept and shown, the most reliable source's value is used for sizing, and the edge gets a ⚠ marker. Otherwise rule 3 applies. Unpromoted amounts are shown as *unknown*.
-5. **Only promoted participations feed the graph.**
+4. Amounts that differ by **more than 20 %** (measured against the larger value) are **disputed**; both values are kept for display (hover / detail panel) and the edge gets a ⚠ marker, but a disputed amount is **not** used in sizing, totals or filters (it counts as unknown). Otherwise rule 3 applies. Unpromoted amounts are shown as *unknown*.
+5. **Only promoted claims feed the graph** (promoted participations *and* promoted amounts).
 
 Source reliability ranking (`src/domain/sources.ts`): user correction > regulatory filing > licensed DB > company press > investor site > major news > trade press > blog/social.
 

@@ -1,3 +1,6 @@
 node_modules
 dist
 screenshots
+# The repo root .gitignore ignores any "data" dir (trapthepuck runtime data); this app's src/data is source code.
+!/src/data/
+!/src/data/**

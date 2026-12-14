@@ -47,6 +47,11 @@ function compareReliability(a: Claim, b: Claim): number {
   return a.id < b.id ? -1 : 1;
 }
 
+/** Canonical (sorted) claim ids so merge output never depends on input order. */
+function ids(cs: Claim[]): string[] {
+  return cs.map((c) => c.id).sort();
+}
+
 function latestUser<T extends Claim>(claims: T[]): T | undefined {
   return [...claims].sort((a, b) =>
     a.retrievedAt !== b.retrievedAt ? (a.retrievedAt < b.retrievedAt ? 1 : -1) : a.id < b.id ? 1 : -1,
@@ -137,7 +142,7 @@ function mergeParticipation(
       ...base,
       role: user.value.role,
       status: rejected ? 'rejected' : 'promoted',
-      claimIds: group.map((c) => c.id),
+      claimIds: ids(group),
       userOverride: true,
       reason: rejected ? 'Rejected by user correction (outranks all sources).' : 'Promoted by user correction (outranks all sources).',
     };
@@ -148,7 +153,7 @@ function mergeParticipation(
     ...base,
     role: others[0]!.value.role, // most reliable claim decides the role
     status,
-    claimIds: others.map((c) => c.id),
+    claimIds: ids(others),
     userOverride: false,
     reason,
   };
@@ -168,7 +173,7 @@ function mergeAmount(
       claimStatus[o.id] = o.value !== null && user.value !== null && relativeSpread([o.value, user.value]) === 0 ? 'promoted' : 'rejected';
     }
     return {
-      kind: 'amount', key, roundId, value: user.value, status: 'promoted', claimIds: group.map((c) => c.id),
+      kind: 'amount', key, roundId, value: user.value, status: 'promoted', claimIds: ids(group),
       candidates: user.value === null ? [] : [toCandidate(user as AmountClaim & { value: number })],
       userOverride: true, reason: 'Promoted by user correction (outranks all sources).',
     };
@@ -179,7 +184,7 @@ function mergeAmount(
     const { status } = supportStatus(others);
     for (const o of others) claimStatus[o.id] = status;
     return {
-      kind: 'amount', key, roundId, value: null, status, claimIds: others.map((c) => c.id), candidates: [],
+      kind: 'amount', key, roundId, value: null, status, claimIds: ids(others), candidates: [],
       userOverride: false, reason: 'Amount undisclosed in all sources.',
     };
   }
@@ -190,7 +195,7 @@ function mergeAmount(
     const seen = new Set<number>();
     const candidates = withValue.filter((c) => (seen.has(c.value) ? false : (seen.add(c.value), true))).map(toCandidate);
     return {
-      kind: 'amount', key, roundId, value: withValue[0]!.value, status: 'disputed', claimIds: others.map((c) => c.id), candidates,
+      kind: 'amount', key, roundId, value: withValue[0]!.value, status: 'disputed', claimIds: ids(others), candidates,
       userOverride: false,
       reason: `Disputed: amounts differ by ${(spread * 100).toFixed(0)}% (> ${DISPUTE_THRESHOLD * 100}%). Showing the most reliable source's value.`,
     };
@@ -198,7 +203,7 @@ function mergeAmount(
   const { status, reason } = supportStatus(withValue);
   for (const o of others) claimStatus[o.id] = status;
   return {
-    kind: 'amount', key, roundId, value: withValue[0]!.value, status, claimIds: others.map((c) => c.id),
+    kind: 'amount', key, roundId, value: withValue[0]!.value, status, claimIds: ids(others),
     candidates: [toCandidate(withValue[0]!)], userOverride: false, reason,
   };
 }

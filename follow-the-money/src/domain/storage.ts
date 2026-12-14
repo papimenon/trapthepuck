@@ -7,6 +7,22 @@ export function loadJSON<T>(key: string, fallback: T, backend: Pick<Storage, 'ge
     return fallback;
   }
 }
+/** Load + validate: `parse` receives the raw parsed value (or `undefined` if absent/corrupt) and must return a safe value. */
+export function loadValidated<T>(key: string, parse: (raw: unknown) => T, backend: Pick<Storage, 'getItem'> | null = defaultBackend()): T {
+  let raw: unknown;
+  try {
+    const text = backend?.getItem(key);
+    raw = text ? (JSON.parse(text) as unknown) : undefined;
+  } catch {
+    raw = undefined;
+  }
+  try {
+    return parse(raw);
+  } catch {
+    return parse(undefined);
+  }
+}
+
 export function saveJSON(key: string, value: unknown, backend: Pick<Storage, 'setItem'> | null = defaultBackend()): boolean {
   try {
     backend?.setItem(key, JSON.stringify(value));

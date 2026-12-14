@@ -1,7 +1,5 @@
-import type {
-  DeepPartialFilters, Domain, FilterState, Investor, InvestorFilters, Participation, Startup, StartupFilters,
-} from '../types';
-import { INVESTOR_TYPES, STAGES } from '../types';
+import type { DeepPartialFilters, Domain, FilterState, Investor, Participation, Startup } from '../types';
+import { STAGES } from '../types';
 import { formatUsd } from './format';
 import {
   computeInvestorMetrics, computeStartupMetrics, yearsBetween, type InvestorMetrics, type StartupMetrics, type TierResult,
@@ -49,22 +47,7 @@ export function domainDefaultFilters(domain: Pick<Domain, 'defaultFilters'> | un
   return { startups: { ...base.startups, ...o.startups }, investors: { ...base.investors, ...o.investors } };
 }
 
-/** Defensive parse of a (possibly stale) stored filter state. */
-export function sanitizeFilters(raw: unknown, fallback: FilterState): FilterState {
-  if (typeof raw !== 'object' || raw === null) return fallback;
-  const r = raw as DeepPartialFilters;
-  const s = { ...fallback.startups, ...(r.startups ?? {}) } as StartupFilters;
-  const i = { ...fallback.investors, ...(r.investors ?? {}) } as InvestorFilters;
-  const arr = <T,>(v: unknown, d: T[]): T[] => (Array.isArray(v) ? (v as T[]) : d);
-  s.statuses = arr(s.statuses, fallback.startups.statuses);
-  s.regions = arr(s.regions, []);
-  i.tiers = arr(i.tiers, fallback.investors.tiers);
-  i.types = arr(i.types, fallback.investors.types).filter((t) => INVESTOR_TYPES.includes(t));
-  i.roles = arr(i.roles, fallback.investors.roles);
-  i.regions = arr(i.regions, []);
-  i.stageFocus = arr(i.stageFocus, []);
-  return { startups: s, investors: i };
-}
+export { sanitizeFilters } from './validate';
 
 // ---------- Applying filters ----------
 export interface ViewInput {
@@ -134,7 +117,7 @@ export function applyFilters(input: ViewInput, f: FilterState): FilterResult {
       },
     },
     { key: 'status', pass: (s) => sf.statuses.includes(s.status) },
-    { key: 'region', pass: (s) => sf.regions.length === 0 || (s.hq === null ? sf.regionUnknown : sf.regions.includes(s.hq)) },
+    { key: 'region', pass: (s) => (s.hq === null ? sf.regionUnknown : sf.regions.length === 0 || sf.regions.includes(s.hq)) },
     { key: 'fit', pass: (s) => s.domainFit >= sf.domainFitMin },
   ];
 
@@ -144,10 +127,10 @@ export function applyFilters(input: ViewInput, f: FilterState): FilterResult {
     { key: 'tiers', pass: (i) => inf.tiers.includes(tierOf(i)) },
     {
       key: 'stage',
-      pass: (i) => inf.stageFocus.length === 0 || (i.stageFocus.length === 0 ? inf.stageFocusUnknown : i.stageFocus.some((b) => inf.stageFocus.includes(b))),
+      pass: (i) => (i.stageFocus.length === 0 ? inf.stageFocusUnknown : inf.stageFocus.length === 0 || i.stageFocus.some((b) => inf.stageFocus.includes(b))),
     },
     { key: 'minDeals', pass: (i) => (investorMetrics.get(i.id)?.dealCount ?? 0) >= inf.minDeals },
-    { key: 'region', pass: (i) => inf.regions.length === 0 || (i.hq === null ? inf.regionUnknown : inf.regions.includes(i.hq)) },
+    { key: 'region', pass: (i) => (i.hq === null ? inf.regionUnknown : inf.regions.length === 0 || inf.regions.includes(i.hq)) },
   ];
 
   const failCounts = <T,>(items: T[], tests: Test<T>[]) => {

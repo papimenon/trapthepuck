@@ -28,13 +28,16 @@ function claimsFor(k: Knowledge, p: Participation): Claim[] {
 }
 
 function AmountCell({ p }: { p: Participation }) {
+  // Disputed amounts are not in the graph metrics; we show the competing values (with a warning) for transparency.
+  if (p.amountDisputed) {
+    return (
+      <span className="disputed" title={`Disputed, excluded from totals: ${p.amountCandidates.map((c) => `${formatUsd(c.value)} (${c.publisher})`).join(' vs ')}`}>
+        ⚠ {p.amountCandidates.map((c) => formatUsd(c.value)).join(' / ')}
+      </span>
+    );
+  }
   if (p.amountUsd === null) return <span className="unknown" title="Amount unknown or not yet promoted">unknown</span>;
-  if (!p.amountDisputed) return <>{formatUsd(p.amountUsd)}</>;
-  return (
-    <span className="disputed" title={`Disputed: ${p.amountCandidates.map((c) => `${formatUsd(c.value)} (${c.publisher})`).join(' vs ')}`}>
-      ⚠ {p.amountCandidates.map((c) => formatUsd(c.value)).join(' / ')}
-    </span>
-  );
+  return <>{formatUsd(p.amountUsd)}</>;
 }
 
 function DealRow({ p, k, who, onSelect, onFlag }: { p: Participation; k: Knowledge; who: { id: string; name: string }; onSelect: (id: string) => void; onFlag: (p: Participation) => void }) {

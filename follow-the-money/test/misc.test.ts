@@ -141,7 +141,8 @@ describe('knowledge layer: only promoted claims feed the graph', () => {
     const k1 = buildKnowledge({ rounds }, [part('r1', 'i1', 'licensed_db', 'DB'), amt('r1', 10e6, 'trade_press', 'Daily')]);
     expect(k1.participations[0]!.amountUsd).toBeNull();
     const k2 = buildKnowledge({ rounds }, [part('r1', 'i1', 'licensed_db', 'DB'), amt('r1', 10e6, 'major_news', 'W'), amt('r1', 5e6, 'trade_press', 'D')]);
-    expect(k2.participations[0]).toMatchObject({ amountUsd: 10e6, amountDisputed: true });
+    // Disputed amounts never feed the graph; the competing values are kept for the hover display only.
+    expect(k2.participations[0]).toMatchObject({ amountUsd: null, amountDisputed: true });
     expect(k2.participations[0]!.amountCandidates).toHaveLength(2);
   });
   it('ignores participation claims for unknown rounds', () => {

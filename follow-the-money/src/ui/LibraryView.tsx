@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { KEYS, loadJSON, saveJSON } from '../domain/storage';
+import { KEYS, loadValidated, saveJSON } from '../domain/storage';
+import { isLibraryItemShape, validList } from '../domain/validate';
 import { SOURCE_LABEL } from '../domain/sources';
 import type { SourceType } from '../types';
 
@@ -8,7 +9,7 @@ export interface LibraryItem { id: string; fileName: string; size: number; mime:
 const SOURCE_TYPES: SourceType[] = ['regulatory_filing', 'licensed_db', 'company_press', 'investor_site', 'major_news', 'trade_press', 'blog_social'];
 
 export function LibraryView({ today }: { today: string }) {
-  const [items, setItems] = useState<LibraryItem[]>(() => loadJSON<LibraryItem[]>(KEYS.library, []));
+  const [items, setItems] = useState<LibraryItem[]>(() => loadValidated(KEYS.library, (r) => validList<LibraryItem>(r, isLibraryItemShape)));
   const [file, setFile] = useState<File | null>(null);
   const [sourceType, setSourceType] = useState<SourceType>('trade_press');
   const [visibility, setVisibility] = useState<LibraryItem['visibility']>('private');

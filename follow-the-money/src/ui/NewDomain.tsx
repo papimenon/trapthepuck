@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useDialogFocus } from './focusTrap';
 import { createDraftDomain } from '../domain/drafts';
 import type { Domain } from '../types';
 
@@ -6,9 +7,11 @@ export function NewDomainDialog({ existingIds, onCreate, onCancel }: { existingI
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [known, setKnown] = useState('');
+  const ref = useRef<HTMLFormElement>(null);
+  useDialogFocus(ref, onCancel);
   return (
-    <div className="modal-back" role="presentation" onKeyDown={(e) => { if (e.key === 'Escape') onCancel(); }}>
-      <form className="modal" role="dialog" aria-modal="true" aria-labelledby="nd-h" onSubmit={(e) => { e.preventDefault(); if (name.trim()) onCreate(createDraftDomain({ name, description, knownCompanies: known }, existingIds)); }}>
+    <div className="modal-back" role="presentation">
+      <form ref={ref} className="modal" role="dialog" aria-modal="true" aria-labelledby="nd-h" onSubmit={(e) => { e.preventDefault(); if (name.trim()) onCreate(createDraftDomain({ name, description, knownCompanies: known }, existingIds)); }}>
         <h2 id="nd-h">New domain (draft)</h2>
         <p className="muted small">Creates an editable local draft profile stored in this browser. It is a stub: no agents run, so there is no data until a backend is wired in.</p>
         <label>Name <input autoFocus required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></label>

@@ -33,6 +33,16 @@ try {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`console.error: ${m.text()}`); });
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 
+  // Corrupt / stale localStorage must never blank the app (validated on load; falls back to defaults).
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem('ftm.filterPresets.v1', JSON.stringify({ stale: { startups: { domainFitMin: 'high', statuses: 'x' }, investors: 5 }, broken: 7 }));
+      localStorage.setItem('ftm.userCorrections.v1', '"garbage"');
+      localStorage.setItem('ftm.customDomains.v1', '{"a":1}');
+      localStorage.setItem('ftm.mergeIntents.v1', '[1,2,{"id":3}]');
+      localStorage.setItem('ftm.library.v1', '{not json');
+    } catch { /* ignore */ }
+  });
   await page.goto(URL, { waitUntil: 'networkidle' });
   check('header shows product name and tagline', (await page.locator('h1').innerText()) === 'Follow the Money' && (await page.getByText('Trace the capital. Find the future.').count()) > 0);
   check('sample-data banner visible', (await page.getByText('Illustrative sample data.').count()) > 0);
@@ -58,6 +68,25 @@ try {
   await page.screenshot({ path: `${outDir}/03-investor.png` });
   await page.locator('.detail .deal-actions button', { hasText: /source/ }).first().click();
   check('sources list shows URL + retrieval date', (await page.locator('.detail .sources').first().innerText()).includes('retrieved'));
+
+  // Comparison is cleared when the selection moves to a non-investor and back
+  await page.selectOption('select[aria-label="Compare with another investor"]', { index: 1 });
+  check('compare panel shows shared/unique portfolio', (await page.locator('.compare').count()) === 1);
+  const invName = (await page.locator('.detail .entity-name').innerText()).trim();
+  await page.fill('input[type=search]', 'a');
+  await page.locator('#search-results li:has(.shape-square) button').first().click();
+  await page.waitForSelector('.detail .shape-square');
+  await page.fill('input[type=search]', invName);
+  await page.locator('#search-results li:has(.shape-circle) button').first().click();
+  await page.waitForSelector('.detail .shape-circle');
+  check('comparison cleared after selecting a non-investor', (await page.locator('select[aria-label="Compare with another investor"]').inputValue()) === '' && (await page.locator('.compare').count()) === 0);
+
+  // Stale preset from corrupt storage loads without breaking the app
+  await page.locator('summary', { hasText: 'Saved filter presets' }).click();
+  await page.selectOption('select[aria-label="Saved presets"]', 'stale');
+  await page.getByRole('button', { name: 'Load', exact: true }).click();
+  check('loading a corrupt stored preset falls back to defaults (app still renders)', (await page.locator('.stats .metric-value').first().innerText()) !== '' && (await page.locator('.network canvas').count()) > 0);
+  await page.getByRole('button', { name: 'Reset to domain defaults' }).click();
 
   // Filters redraw instantly
   const before = await page.locator('.stats .metric-value').nth(1).innerText();
@@ -109,7 +138,22 @@ try {
 
   // New domain draft
   await page.getByRole('tab', { name: 'Map', exact: true }).first().click();
-  await page.selectOption('select[aria-label="Domain"]', { label: '+ New domain…' });
+  const domainSelect = page.locator('select[aria-label="Domain"]');
+  await domainSelect.focus();
+  await domainSelect.selectOption({ label: '+ New domain…' });
+  await page.waitForSelector('.modal');
+  const inModal = () => page.evaluate(() => !!document.activeElement?.closest('.modal'));
+  let trapped = await inModal();
+  for (let i = 0; i < 9; i++) { await page.keyboard.press('Tab'); trapped = trapped && (await inModal()); }
+  for (let i = 0; i < 9; i++) { await page.keyboard.press('Shift+Tab'); trapped = trapped && (await inModal()); }
+  check('new-domain dialog traps Tab focus', trapped);
+  await page.keyboard.press('Escape');
+  check('Escape closes the dialog and restores focus to the domain select', (await page.locator('.modal').count()) === 0 && (await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))) === 'Domain');
+  await domainSelect.selectOption({ label: '+ New domain…' });
+  await page.locator('.modal input[required]').fill('Space networks');
+  await page.locator('.modal textarea').first().press('Escape');
+  check('Escape works from any field inside the dialog', (await page.locator('.modal').count()) === 0);
+  await domainSelect.selectOption({ label: '+ New domain…' });
   await page.locator('.modal input[required]').fill('Space networks');
   await page.getByRole('button', { name: 'Create draft' }).click();
   check('new domain creates a draft profile', (await page.getByText('Draft domain profile').count()) > 0);
