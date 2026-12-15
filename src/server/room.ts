@@ -6,7 +6,7 @@ import {
 } from '../sim';
 import { roundSeed } from '../sim/rng';
 import {
-  CHAT_BUDGET, CHAT_MAX, LEVEL_SCHEME, TIMEOUT_BETWEEN_MS, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
+  CELEBRATION_MS, CHAT_BUDGET, CHAT_MAX, LEVEL_SCHEME, TIMEOUT_BETWEEN_MS, type ChatMsg, INSTRUCTION, type LobbyInfo, type MatchRecord, NAME_MAX,
   type ParticipantKind, type ParticipantChange, type Phase, ROUNDS, type SeatInfo, type ServerMsg, cleanText,
 } from '../shared/protocol';
 import { type AiApi, type Bot, type BotFactory, stubBot, viewFor } from './bot';
@@ -48,6 +48,7 @@ export class Room {
   round = 0; sim: SimState | null = null; events: InputEvent[] = []; queue: InputEvent[] = [];
   logs: RoundLog[] = []; chat: ChatMsg[] = []; chatId = 0; matchSeed: number;
   participants: ParticipantChange[] = [];
+  winTimeMs = 0;
   fillAt = 0; phaseAt = 0; simClock = 0; lastSnapAt = 0; countN = 0; host = -1;
   onFinish: (m: MatchRecord) => void = () => {};
   finished = false; record: MatchRecord | null = null; id = randomBytes(12).toString('hex');
@@ -140,6 +141,7 @@ export class Room {
       send(ws, { t: 'round', round: this.round, rounds: ROUNDS, level: this.opts.level, roundTicks: this.sim.roundTicks });
       send(ws, { t: 'snap', s: snapshot(this.sim), round: this.round, typing: this.typing() });
     }
+    if (this.phase === 'celebrating') send(ws, { t: 'roundend', round: this.round, result: 'won', timeMs: this.winTimeMs });
     if (this.record) send(ws, { t: 'matchend', id: this.id, result: this.record.result, level: this.opts.level, code: this.code });
   }
   leave(ws: WebSocket): void {
@@ -174,7 +176,7 @@ export class Room {
     this.sys(previous ? `Player${i + 1} replaced` : `Player${i + 1} joined`);
   }
   private backfill(now: number): void {
-    if (this.phase === 'over' || !this.humans()) return;
+    if (this.phase === 'over' || this.phase === 'celebrating' || !this.humans()) return; // the roster is frozen once the match is won
     for (let i = 0; i < 3; i++) {
       const p = this.seats[i];
       if (p && !p.bot && !p.ws && p.emptySince !== null && now - p.emptySince >= LEAVE_FILL_MS) {
@@ -197,7 +199,7 @@ export class Room {
   }
   chatFrom(seat: number, raw: string): boolean {
     const p = this.seats[seat];
-    if (!p || this.phase === 'over') return false;
+    if (!p || this.phase === 'over' || this.celebrationEnded()) return false;
     const text = cleanText(raw, CHAT_MAX), now = this.now();
     if (!text || now - p.lastChat < CHAT_GAP_MS || (this.opts.chatBudget && p.roundChats >= CHAT_BUDGET)) return false;
     p.lastChat = now; p.roundChats++; p.typingUntil = 0;
@@ -206,10 +208,12 @@ export class Room {
     this.bcast({ t: 'chat', m, left: this.opts.chatBudget ? CHAT_BUDGET - p.roundChats : undefined });
     return true;
   }
+  /** True once the celebration deadline has passed, even before update() has finished the match. */
+  private celebrationEnded(): boolean { return this.phase === 'celebrating' && this.now() - this.phaseAt >= CELEBRATION_MS; }
   typing(): boolean[] { const now = this.now(); return this.seats.map((p) => !!p && p.typingUntil > now); }
   setTyping(seat: number, on: boolean): void {
     const p = this.seats[seat];
-    if (p && this.phase !== 'over') p.typingUntil = on ? this.now() + 3000 : 0;
+    if (p && this.phase !== 'over' && !this.celebrationEnded()) p.typingUntil = on ? this.now() + 3000 : 0;
   }
   aiApi(seat: number): AiApi {
     return {
@@ -245,8 +249,17 @@ export class Room {
     const timeMs = Math.round(s.endTick * 1000 / TICK_HZ);
     this.bcast({ t: 'roundend', round: this.round, result, timeMs });
     this.sys(result === 'won' ? 'Done' : 'Time');
-    if (result === 'won' || this.round >= ROUNDS) this.finish(result === 'won', timeMs);
+    if (result === 'won') this.startCelebration(now, timeMs);
+    else if (this.round >= ROUNDS) this.finish(false, timeMs);
     else { this.phase = 'between'; this.phaseAt = now; this.pushLobby(); }
+  }
+  /** Success only: keep the match open for CELEBRATION_MS (chat allowed), then finish() as before. Runs once per match. */
+  private startCelebration(now: number, timeMs: number): void {
+    if (this.phase === 'celebrating' || this.finished) return;
+    this.phase = 'celebrating'; this.phaseAt = now; this.winTimeMs = timeMs;
+    for (const p of this.seats) if (p) { p.roundChats = 0; p.lastChat = -Infinity; }
+    this.sys(`You trapped the puck! For the next ${CELEBRATION_MS / 1000} seconds you may optionally send a short celebratory message to your teammates, or just enjoy it.`);
+    this.pushLobby();
   }
   finish(won: boolean, timeMs: number, aborted = false): void {
     if (this.finished) return;
@@ -268,13 +281,15 @@ export class Room {
   abort(): void {
     if (this.finished) return;
     this.flushLeft(this.now(), true);
+    if (this.phase === 'celebrating') { this.finish(true, this.winTimeMs); return; } // the win already happened
     if (this.sim?.status === 'playing') this.logs.push({ round: this.round, seed: this.sim.seed, level: this.sim.level, roundTicks: this.sim.roundTicks, events: this.events, ticks: this.sim.tick, result: 'aborted' });
     this.finish(false, 0, true);
   }
   /** Global timer; false means memberships should be closed and the room removed. */
   update(now: number): boolean {
     this.flushLeft(now);
-    if (!this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
+    // A won match keeps its room through the celebration deadline (then update() records the win once).
+    if (this.phase !== 'celebrating' && !this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
       // Grace is measured from the most recent disconnect (a still-closing socket counts as disconnected from first sight),
       // so a long-idle tick removes the room at once.
       let lastLeft = -Infinity;
@@ -299,6 +314,7 @@ export class Room {
       else if (left !== this.countN) { this.countN = left; this.bcast({ t: 'countdown', n: left }); }
       return true;
     }
+    if (this.phase === 'celebrating') { if (now - this.phaseAt >= CELEBRATION_MS) this.finish(true, this.winTimeMs); return true; }
     if (this.phase === 'between') { if (now - this.phaseAt >= TIMEOUT_BETWEEN_MS) this.startRound(now); return true; }
     const s = this.sim!;
     for (let i = 0; i < 3; i++) {

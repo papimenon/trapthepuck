@@ -9,6 +9,7 @@ import { Reconnector } from './reconnect';
 import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
 import * as snd from './audio';
+import { createCelebration } from './confetti';
 import { bounceDelta, playBounces } from './bounce';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -35,6 +36,7 @@ const INPUT_PACE = 15; // client cap per second, well under the server's 20 inpu
 const store = (): Storage | null => { try { return sessionStorage; } catch { return null; } };
 let seat = -1, spectator = false, code = '', joined = false, hosting = false;
 let phase: Phase = 'lobby';
+const celebration = createCelebration();
 let level: Level = 'standard';
 let round = 1, rounds = ROUNDS;
 let info: LobbyInfo | null = null;
@@ -242,13 +244,13 @@ net.onmsg = (m: ServerMsg): void => {
       if (m.m.id > 0) { if (m.m.id <= lastChatId) break; lastChatId = m.m.id; } // reconnect replays history
       addChat(m.m); break;
     case 'roundend':
-      if (m.result === 'won') { fx.winAt = performance.now(); snd.sSnap(); }
-      phase = 'between';
+      if (m.result === 'won') { snd.stopLoops(); fx.winAt = performance.now(); if (celebration.won(m.round)) snd.sSnap(); }
+      phase = m.result === 'won' ? 'celebrating' : 'between';
       if (m.result === 'won') overlay((o) => o.append(el('div', 'glyph', '✓')));
       else timedOut(m.round < rounds);
       break;
     case 'matchend':
-      cancelTimeout();
+      cancelTimeout(); celebration.end();
       phase = 'over'; lastMatch = { id: m.id, won: m.result.won, round: m.result.round, timeMs: m.result.timeMs };
       setTimeout(renderEnd, 900); snd.stopLoops(); break;
     case 'err':
