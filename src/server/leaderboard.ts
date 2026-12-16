@@ -1,5 +1,5 @@
 import type { MatchRecord, ParticipantKind } from '../shared/protocol';
-import { LEVELS, type Level } from '../sim';
+import type { Level } from '../sim';
 
 export type TeamKind = 'human' | 'agent' | 'mixed';
 export interface LeaderboardEntry {
@@ -78,13 +78,8 @@ export function rankedBoard(records: Iterable<MatchRecord>, kind: TeamKind | 'al
   for (const e of provisional) rows.push({ ...strip(e), rank: null, provisional: true });
   return { total, shown, minGames: MIN_GAMES, rows: rows.slice(0, limit) };
 }
-/** The board for the selected filter plus the leaders at every difficulty level. Leaders are capped at `leaders` rows (default 3): ties at the boundary are cut, in the usual sort order, not expanded. */
-export function leaderboardOverview(records: Iterable<MatchRecord>, kind: TeamKind | 'all', difficulty: Level | 'all', leaders = 3) {
-  const all = [...records];
-  const board = rankedBoard(all, kind, difficulty);
-  const levels = Object.fromEntries(LEVELS.map((level) => {
-    const b = rankedBoard(all, kind, level);
-    return [level, { total: b.shown, leaders: b.rows.filter((r) => !r.provisional).slice(0, leaders) }];
-  })) as Record<Level, { total: number; leaders: RankedEntry[] }>;
-  return { entries: board.rows.filter((r) => !r.provisional), ...board, levels };
+/** The board for the selected filter, with ranked-only entries for API clients. */
+export function leaderboardOverview(records: Iterable<MatchRecord>, kind: TeamKind | 'all', difficulty: Level | 'all') {
+  const board = rankedBoard(records, kind, difficulty);
+  return { entries: board.rows.filter((r) => !r.provisional), ...board };
 }

@@ -402,8 +402,6 @@ describe('persistence, exports and leaderboard endpoints', () => {
     const overview = await (await fetch(base + '/api/leaderboard')).json();
     expect(overview).toMatchObject({ total: 3, minGames: 3 });
     expect(overview.rows[0]).toMatchObject({ rank: 1, provisional: false, matches: 3 });
-    expect(Object.keys(overview.levels)).toEqual(['easy', 'standard', 'hard']);
-    expect(overview.levels.standard.leaders).toHaveLength(1); expect(overview.levels.easy.leaders).toEqual([]);
     expect((await fetch(base + '/api/leaderboard?difficulty=bad')).status).toBe(400);
     expect((await fetch(base + '/api/leaderboard?kind=bad')).status).toBe(400);
   });
@@ -432,7 +430,6 @@ describe('persistence, exports and leaderboard endpoints', () => {
     expect(all.rows[0]).toMatchObject({ matches: 1, wins: 0, provisional: true, rank: null, kind: 'human' });
     await finishGame('human'); await finishGame('human');
     expect((await noKind()).rows[0]).toMatchObject({ matches: 3, wins: 0, provisional: false, rank: 1 });
-    expect((await noKind()).levels.standard.leaders).toHaveLength(1);
     await restart(); // persists across restarts
     expect((await noKind()).total).toBe(3);
   });
