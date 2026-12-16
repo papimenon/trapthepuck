@@ -17,6 +17,16 @@ try {
     const ctx = await browser.newContext({ viewport: vp, hasTouch: vp.width < 500, isMobile: vp.width < 500 });
     const p = await ctx.newPage(); await p.goto(U); await p.fill('#name', name); return p;
   };
+  // 320px start row: four buttons stay on one line and each label fits inside its button
+  { const n = await open({ width: 320, height: 640 }, 'Narrow');
+    const r = await n.evaluate(() => [...document.querySelectorAll('#start-buttons button')].map((b) => {
+      const g = document.createRange(); g.selectNodeContents(b); const t = g.getBoundingClientRect(), o = b.getBoundingClientRect();
+      return { label: b.textContent, top: Math.round(o.top), fits: t.left >= o.left && t.right <= o.right && b.scrollWidth <= b.clientWidth };
+    }));
+    assert.deepEqual(r.map((x) => x.label), ['Host', 'Play', 'Join', 'Watch']);
+    assert.equal(new Set(r.map((x) => x.top)).size, 1, 'start buttons share one row at 320px');
+    assert.ok(r.every((x) => x.fits), `labels fit at 320px: ${JSON.stringify(r)}`);
+    await n.context().close(); }
   // Host: gets a code but takes no seat (spectator view, no pads/input)
   const hoster = await open({ width: 1280, height: 800 }, 'Hoster');
   await hoster.click('#host'); await hoster.waitForSelector('#overlay .code');
