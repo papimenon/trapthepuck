@@ -22,10 +22,10 @@ try {
   await hoster.click('#host'); await hoster.waitForSelector('#overlay .code');
   const code = (await hoster.textContent('#overlay .code')).trim();
   assert.ok(!(await hoster.isVisible('#chat-input')) && !(await hoster.isVisible('#pads')), 'host holds no player seat');
-  const host = await open({ width: 1280, height: 800 }, 'Ann'); await host.fill('#code', code); await host.click('#join');
-  const bob = await open({ width: 1280, height: 800 }, 'Bob'); await bob.fill('#code', code); await bob.click('#join');
-  const phone = await open({ width: 390, height: 844 }, 'Cy'); await phone.fill('#code', code); await phone.click('#join');
-  const spec = await open({ width: 1280, height: 800 }, 'Spec'); await spec.fill('#code', code); await spec.click('#spectate');
+  const host = await open({ width: 1280, height: 800 }, 'Ann'); await host.click('#goto-join'); await host.fill('#code', code); await host.click('#code-go');
+  const bob = await open({ width: 1280, height: 800 }, 'Bob'); await bob.click('#goto-join'); await bob.fill('#code', code); await bob.click('#code-go');
+  const phone = await open({ width: 390, height: 844 }, 'Cy'); await phone.click('#goto-join'); await phone.fill('#code', code); await phone.click('#code-go');
+  const spec = await open({ width: 1280, height: 800 }, 'Spec'); await spec.click('#goto-watch'); await spec.fill('#code', code); await spec.click('#code-go');
   const all = [host, bob, phone, spec];
   for (const p of all) await p.waitForSelector('#chat-log .m, #chat-log .sys');
   await host.waitForTimeout(500);
@@ -85,7 +85,7 @@ try {
   const h2 = await open({ width: 1280, height: 800 }, 'Hoster2'); await h2.click('#host'); await h2.waitForSelector('#overlay .code');
   assert.ok(await h2.locator('#overlay button', { hasText: 'AI' }).isVisible(), 'Host sees AI fill button');
   const code2 = (await h2.textContent('#overlay .code')).trim();
-  const solo = await open({ width: 1280, height: 800 }, 'Solo'); await solo.fill('#code', code2); await solo.click('#join');
+  const solo = await open({ width: 1280, height: 800 }, 'Solo'); await solo.click('#goto-join'); await solo.fill('#code', code2); await solo.click('#code-go');
   await solo.waitForSelector('#chat-input');
   await h2.click('#overlay button:text("AI")');
   await h2.waitForFunction(() => document.querySelector('#arena-state').textContent.includes('status playing'), null, { timeout: 25000 });
@@ -99,7 +99,7 @@ try {
   // mobile Host/spectator: the expanded drawer scrolls and fits the viewport with a long chat history
   // server allows one chat per player per second, so three players send 17 each in parallel
   await Promise.all([host, bob, solo].map(async (p, k) => { for (let i = 0; i < 17; i++) { await send(p, `bulk ${k}-${i} with some padding text so that this line wraps on a phone`); await p.waitForTimeout(1100); } }));
-  const mspec = await open({ width: 390, height: 844 }, 'MSpec'); await mspec.fill('#code', code); await mspec.click('#spectate');
+  const mspec = await open({ width: 390, height: 844 }, 'MSpec'); await mspec.click('#goto-watch'); await mspec.fill('#code', code); await mspec.click('#code-go');
   await mspec.waitForFunction(() => document.querySelectorAll('#chat-log .m').length >= 40);
   await mspec.tap('#chat'); await mspec.waitForFunction(() => document.body.classList.contains('chat-open'));
   const sc = await mspec.evaluate(() => { const l = document.querySelector('#chat-log'), c = document.querySelector('#chat').getBoundingClientRect(); return { sh: l.scrollHeight, ch: l.clientHeight, top: c.top, bottom: c.bottom, vh: innerHeight }; });

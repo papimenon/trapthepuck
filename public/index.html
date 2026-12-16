@@ -18,17 +18,21 @@
   <div class="lobby-wrap">
     <header class="topbar"><h1 class="brand"><img src="/logo.svg" alt="Trap the Puck" width="410" height="56"></h1></header>
     <p class="tagline">Three players, one puck. Work together.</p>
-    <div class="card">
+    <div class="card" id="start-screen">
       <h2>Your name</h2>
       <input id="name" placeholder="name" aria-label="name" maxlength="16" autocomplete="off">
       <h2>New match</h2>
       <div class="row">
         <select id="level" aria-label="level"><option value="easy" title="One driver at a time; the puck stays put">easy</option><option value="standard" selected title="Puck teleports every 10 seconds">standard</option><option value="hard" title="Puck drifts and bounces off the walls">hard</option></select>
       </div>
-      <div class="row"><button id="host" class="primary" autofocus title="Get a match code to share; you do not take a seat">Host</button><button id="quick" title="Start a match and play">Play</button></div>
-      <h2>Join with a code</h2>
-      <div class="row"><input id="code" placeholder="CODE" aria-label="match code" maxlength="4" autocomplete="off"><button id="join">Join</button><button id="spectate">Spectate</button></div>
+      <div class="row" id="start-buttons"><button id="host" class="primary" autofocus title="Get a match code to share; you do not take a seat">Host</button><button id="quick" title="Start a match and play">Play</button><button id="goto-join" title="Join a match with a code">Join</button><button id="goto-watch" title="Watch a match with a code">Watch</button></div>
       <div id="lobby-err" class="err" role="alert"></div>
+    </div>
+    <div class="card hidden" id="code-screen">
+      <h2 id="code-title">Join with a code</h2>
+      <input id="code" placeholder="CODE" aria-label="match code" maxlength="4" autocomplete="off">
+      <div class="row"><button id="code-back" type="button">Back</button><button id="code-go" class="primary" type="button">Join</button></div>
+      <div id="code-err" class="err" role="alert"></div>
     </div>
   </div>
 </div>

@@ -57,7 +57,7 @@ const nameEl = $<HTMLInputElement>('name');
 let storedName = '';
 try { storedName = sessionStorage.getItem('ttp-name') || ''; } catch { /* storage blocked */ }
 nameEl.value = boot.name ?? storedName;
-const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; };
+const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; $('code-err').textContent = m; };
 const myName = (): string => { const n = nameEl.value.trim(); try { sessionStorage.setItem('ttp-name', n); } catch { /* ignore */ } return n; };
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
@@ -83,10 +83,24 @@ $('host').onclick = async () => {
   } catch { lobbyErr('could not host'); }
 };
 $('quick').onclick = () => { if (!tabChecked) { void tabReady.then(() => $('quick').click()); return; } lastChatId = 0; chatLog.replaceChildren(); joined = false; hosting = false; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
-$('join').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c); };
-$('spectate').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, 'spectator'); };
+let codeMode: 'join' | 'watch' = 'join';
+/** Swap between the start screen and the code-entry screen (Join / Watch). */
+function showCodeScreen(mode: 'join' | 'watch' | null): void {
+  lobbyErr('');
+  $('start-screen').classList.toggle('hidden', mode !== null);
+  $('code-screen').classList.toggle('hidden', mode === null);
+  if (mode === null) { $('host').focus(); return; }
+  codeMode = mode;
+  $('code-title').textContent = mode === 'join' ? 'Join with a code' : 'Watch with a code';
+  $('code-go').textContent = mode === 'join' ? 'Join' : 'Watch';
+  $<HTMLInputElement>('code').focus();
+}
+$('goto-join').onclick = () => showCodeScreen('join');
+$('goto-watch').onclick = () => showCodeScreen('watch');
+$('code-back').onclick = () => showCodeScreen(null);
+$('code-go').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, codeMode === 'watch' ? 'spectator' : undefined); };
 $<HTMLInputElement>('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('host').click(); });
-$<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('join').click(); });
+$<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('code-go').click(); else if (e.key === 'Escape') $('code-back').click(); });
 
 /** A join that the server rejected: drop the socket and bring the join controls back. */
 function restoreLobby(msg: string): void {
