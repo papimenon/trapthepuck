@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
+import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LEFT_GRACE_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
 import { replayRound, snapshot } from '../src/sim';
-import type { ServerMsg } from '../src/shared/protocol';
+import { CELEBRATION_MS, type ServerMsg } from '../src/shared/protocol';
 
 export function peer() {
   const messages: ServerMsg[] = [];
@@ -160,13 +160,124 @@ describe('rooms and lifecycle', () => {
     expect(room.logs.map((l) => replayRound(l).status)).toEqual(['timeout', 'timeout', 'timeout']);
   });
 
-  it('finishes immediately on a capture and sends the result to a late spectator', () => {
-    const room = makeRoom(); start(room);
+  it('holds a captured match open for CELEBRATION_MS, then finishes with the win', () => {
+    const room = makeRoom(), peers = start(room), finish = vi.fn(); room.onFinish = finish;
     room.sim!.puck = { ...room.sim!.trap };
     advance(room, 500); advance(room, 500);
+    expect(room.phase).toBe('celebrating'); expect(finish).not.toHaveBeenCalled(); expect(room.record).toBeNull();
+    expect(peers[0].messages.some((m) => m.t === 'chat' && m.m.system && /celebrat/.test(m.m.text))).toBe(true);
+    const at = (room as any).phaseAt as number;
+    vi.setSystemTime(at + CELEBRATION_MS - 1); room.update(Date.now()); expect(room.phase).toBe('celebrating');
+    vi.setSystemTime(at + CELEBRATION_MS); room.update(Date.now());
+    expect(room.phase).toBe('over'); expect(finish).toHaveBeenCalledTimes(1);
     expect(room.record?.result).toEqual({ won: true, round: 1, timeMs: 1000 });
+    room.update(Date.now() + 60_000); expect(finish).toHaveBeenCalledTimes(1);
     const spectator = peer(); room.join(spectator.ws, { kind: 'spectator' });
     expect(spectator.messages.at(-1)?.t).toBe('matchend');
+  });
+
+  it('delivers celebratory chat during the window and rejects it afterwards', () => {
+    const room = makeRoom(), peers = start(room);
+    room.sim!.puck = { ...room.sim!.trap };
+    advance(room, 500); advance(room, 500);
+    expect(room.chatFrom(0, 'GG!')).toBe(true);
+    advance(room, 1000); expect(room.chatFrom(1, 'nice one')).toBe(true);
+    expect(peers[2].messages.filter((m) => m.t === 'chat' && !m.m.system).map((m) => (m as any).m.text)).toEqual(['GG!', 'nice one']);
+    advance(room, CELEBRATION_MS); expect(room.phase).toBe('over');
+    expect(room.chatFrom(2, 'late')).toBe(false);
+    expect(room.record?.chat.filter((c) => !c.system).map((c) => c.text)).toEqual(['GG!', 'nice one']);
+  });
+
+  it('does not celebrate on timeout, abort, or an empty room', () => {
+    const room = makeRoom(); start(room);
+    for (let i = 0; i < 360; i++) advance(room, 500);
+    expect(room.phase).toBe('between');
+    const r3 = makeRoom(), p3 = start(r3);
+    for (let round = 1; round <= 3; round++) { for (let i = 0; i < 360; i++) advance(r3, 500); if (round < 3) advance(r3, 5000); }
+    expect(r3.phase).toBe('over'); expect(r3.record?.result.won).toBe(false); void p3;
+    const r4 = makeRoom(), p4 = start(r4); r4.abort();
+    expect(r4.phase).toBe('over'); expect(r4.record?.aborted).toBe(true);
+    const r5 = makeRoom(), p5 = start(r5);
+    p5.forEach((p) => r5.leave(p.ws)); advance(r5, EMPTY_GRACE_MS + 1);
+    expect(r5.record?.aborted).toBe(true); expect(r5.record?.result.won).toBe(false); void p4;
+  });
+
+  it('does not double-fire the celebration or the finish', () => {
+    const room = makeRoom(), peers = start(room), finish = vi.fn(); room.onFinish = finish;
+    room.sim!.puck = { ...room.sim!.trap };
+    advance(room, 500); advance(room, 500);
+    for (let i = 0; i < 10; i++) advance(room, 500);
+    const cheers = peers[0].messages.filter((m) => m.t === 'chat' && m.m.system && /celebrat/.test(m.m.text));
+    expect(cheers).toHaveLength(1);
+    expect(peers[0].messages.filter((m) => m.t === 'roundend')).toHaveLength(1);
+    advance(room, CELEBRATION_MS); advance(room, CELEBRATION_MS);
+    expect(finish).toHaveBeenCalledTimes(1);
+  });
+
+  const win = (room: Room) => { room.sim!.puck = { ...room.sim!.trap }; advance(room, 500); advance(room, 500); };
+
+  it('rejects chat and typing at the deadline even before update() runs, and rejects inputs while celebrating', () => {
+    const room = makeRoom(); start(room); win(room);
+    const at = (room as any).phaseAt as number;
+    expect(room.input(0, 'A')).toBe(false); expect(room.input(0, 'Bd')).toBe(false);
+    vi.setSystemTime(at + CELEBRATION_MS - 1); expect(room.chatFrom(0, 'just in time')).toBe(true);
+    vi.setSystemTime(at + CELEBRATION_MS); // no update() yet
+    expect(room.phase).toBe('celebrating'); expect(room.chatFrom(1, 'too late')).toBe(false);
+    room.setTyping(1, true); expect(room.typing()[1]).toBe(false);
+    room.update(Date.now());
+    expect(room.record?.chat.filter((c) => !c.system).map((c) => c.text)).toEqual(['just in time']);
+  });
+
+  it('never backfills House AI after the win: roster and classification stay all-human', () => {
+    const room = makeRoom(), peers = start(room), finish = vi.fn(); room.onFinish = finish; win(room);
+    room.leave(peers[2].ws);
+    advance(room, LEAVE_FILL_MS + 1000);
+    expect(room.seats.map((p) => p?.kind)).toEqual(['human', 'human', 'human']);
+    advance(room, CELEBRATION_MS);
+    expect(room.record?.seats.map((x) => x.kind)).toEqual(['human', 'human', 'human']);
+    expect(room.record?.participants?.length).toBe(3);
+    expect(finish).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an emptied room alive for the full celebration, allows reconnect, then records the win once', () => {
+    const room = makeRoom(), peers = start(room), finish = vi.fn(); room.onFinish = finish;
+    const token = room.seats[0]!.token;
+    win(room);
+    peers.forEach((p) => room.leave(p.ws));
+    // Empty-room cleanup must not cut the window short (4s is past the old 3s grace, inside the 10s window).
+    expect(room.update(Date.now() + 4000)).toBe(true); advance(room, 4000);
+    expect(room.phase).toBe('celebrating'); expect(room.record).toBeNull();
+    const back = peer(); expect(room.join(back.ws, { token })?.seat).toBe(0);
+    expect(back.messages.some((m) => m.t === 'roundend' && m.result === 'won')).toBe(true);
+    expect(room.chatFrom(0, 'we did it')).toBe(true);
+    room.leave(back.ws);
+    advance(room, CELEBRATION_MS);
+    expect(room.record?.result.won).toBe(true); expect(room.record?.aborted).toBe(false);
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(room.update(Date.now() + LOBBY_TTL)).toBe(false); expect(finish).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores the celebration for reconnecting players and late spectators (roundend after snapshot, no matchend)', () => {
+    const room = makeRoom(); start(room); win(room);
+    const late = peer(); room.join(late.ws, { kind: 'spectator' });
+    const kinds = late.messages.map((m) => m.t);
+    expect(kinds).toContain('round');
+    expect(kinds.indexOf('roundend')).toBeGreaterThan(kinds.lastIndexOf('snap'));
+    expect(kinds).not.toContain('matchend');
+    const lobby = late.messages.find((m) => m.t === 'lobby') as any; expect(lobby.info.phase).toBe('celebrating');
+    advance(room, CELEBRATION_MS);
+    expect(late.messages.filter((m) => m.t === 'matchend')).toHaveLength(1);
+    const after = peer(); room.join(after.ws, { kind: 'spectator' });
+    expect(after.messages.some((m) => m.t === 'roundend')).toBe(false);
+    expect(after.messages.filter((m) => m.t === 'matchend')).toHaveLength(1);
+  });
+
+  it('keeps a won match as a win if everyone leaves during the celebration', () => {
+    const room = makeRoom(), peers = start(room);
+    room.sim!.puck = { ...room.sim!.trap };
+    advance(room, 500); advance(room, 500);
+    peers.forEach((p) => room.leave(p.ws)); advance(room, CELEBRATION_MS);
+    expect(room.record?.result.won).toBe(true); expect(room.record?.aborted).toBe(false);
   });
 
   it('keeps names per seat and never lets a tokenless join take over an existing seat', () => {
@@ -204,6 +315,48 @@ describe('rooms and lifecycle', () => {
     expect(room.record?.aborted).toBe(true);
     expect(snapshot(replayRound(room.logs[0]))).toEqual(snapshot(room.sim!));
     expect(room.record?.chat.some((c) => c.text === 'Player1 left')).toBe(true);
+  });
+});
+
+describe('deferred left announcement', () => {
+  const texts = (room: Room) => room.chat.map((c) => c.text);
+  it('announces left only after the grace period', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {});
+    room.leave(a.ws);
+    advance(room, LEFT_GRACE_MS - 1); expect(texts(room)).not.toContain('Player1 left');
+    advance(room, 2); expect(texts(room).filter((t) => t === 'Player1 left')).toHaveLength(1);
+    advance(room, 1000); expect(texts(room).filter((t) => t === 'Player1 left')).toHaveLength(1);
+  });
+  it('suppresses both left and back when the seat returns inside the grace', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.leave(a.ws); advance(room, 1000);
+    expect(room.join(peer().ws, { token: tok })?.seat).toBe(0);
+    advance(room, LEFT_GRACE_MS * 2);
+    expect(texts(room).some((t) => t === 'Player1 left' || t === 'Player1 is back')).toBe(false);
+  });
+  it('treats a replacement that beats the old close event as a silent reconnect', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    expect(room.join(peer().ws, { token: tok })?.seat).toBe(0); // old socket never left yet
+    room.leave(a.ws); // its late close event is ignored: seat already owned by the replacement
+    advance(room, LEFT_GRACE_MS * 2);
+    expect(texts(room).some((t) => t === 'Player1 left' || t === 'Player1 is back')).toBe(false);
+  });
+  it('flushes an expired pending left before a rejoin that beats update()', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.leave(a.ws); vi.setSystemTime(Date.now() + LEFT_GRACE_MS + 1); // no update() tick
+    room.join(peer().ws, { token: tok });
+    expect(texts(room)).toEqual(expect.arrayContaining(['Player1 left', 'Player1 is back']));
+  });
+  it('still announces back after a left that was announced', () => {
+    const room = makeRoom(), a = peer(), b = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.leave(a.ws); advance(room, LEFT_GRACE_MS + 1);
+    room.join(peer().ws, { token: tok });
+    expect(texts(room)).toEqual(expect.arrayContaining(['Player1 left', 'Player1 is back']));
   });
 });
 

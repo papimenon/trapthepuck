@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSim, snapshot, stepSim } from '../src/sim';
+import { createCelebration, launchConfetti, CONFETTI_PIECES, CONFETTI_MAX_MS } from '../src/client/confetti';
 import { runTimeoutSequence } from '../src/client/timeout';
 import { borderColor, interpSnap } from '../src/client/render';
 
@@ -21,7 +22,7 @@ describe('client interpolation', () => {
   });
 });
 
-import { closeAction, exportApi, parseBoot, replayApi, replayPage } from '../src/client/urls';
+import { closeAction, exportApi, lobbyPage, parseBoot, replayApi, replayPage } from '../src/client/urls';
 
 describe('client URLs', () => {
   it('uses the server routes for replay and export', () => {
@@ -30,6 +31,8 @@ describe('client URLs', () => {
     expect(exportApi('ab12', 'csv')).toBe('/api/export/ab12?format=csv');
     expect(exportApi('ab12', 'json')).toBe('/api/export/ab12?format=json');
     expect(replayPage('ab12')).toBe('/replay/?id=ab12');
+    expect(lobbyPage).toBe('/');
+    expect(parseBoot(lobbyPage.slice(1)).code).toBeNull();
   });
   it('?kind=spectator joins as a spectator, never a seat', () => {
     expect(parseBoot('?kind=spectator&code=ABCD')).toMatchObject({ code: 'ABCD', kind: 'spectator' });
@@ -88,14 +91,18 @@ describe('replay file migration', () => {
     rounds: [{ round: 1, seed: 42, level: level as 'easy', ticks: 60, events: [], result: 'timeout' }] });
   it('migrates a legacy standard file to easy', () => {
     const r = prepareReplayRecord(base('standard'));
-    expect(r).toMatchObject({ level: 'easy', levelScheme: 2, rounds: [{ level: 'easy' }] });
+    expect(r).toMatchObject({ level: 'easy', levelScheme: 3, rounds: [{ level: 'easy' }] });
+  });
+  it('opens scheme-2 standard files by pinning their 10 s interval', () => {
+    const r = prepareReplayRecord({ ...base('standard'), levelScheme: 2 });
+    expect(r).toMatchObject({ level: 'standard', levelScheme: 3, rounds: [{ jumpTicks: 600 }] });
   });
   it('rejects legacy easy/hard with a clear message', () => {
     for (const level of ['easy', 'hard']) expect(() => prepareReplayRecord(base(level))).toThrow(/retired "(easy|hard)" difficulty/);
     try { prepareReplayRecord(base('hard')); } catch (e) { expect(e).toBeInstanceOf(ReplayRecordError); }
   });
   it('keeps current-scheme records untouched and rejects junk', () => {
-    const cur = { ...base('standard'), levelScheme: 2 };
+    const cur = { ...base('standard'), levelScheme: 3 };
     expect(prepareReplayRecord(cur)).toBe(cur);
     expect(() => prepareReplayRecord(null)).toThrow(ReplayRecordError);
     expect(() => prepareReplayRecord({ level: 'easy' })).toThrow(ReplayRecordError);
@@ -163,5 +170,44 @@ describe('start screen markup', () => {
     expect(code).toContain('id="code"');
     expect(code).toContain('id="code-back"');
     expect(code).toContain('id="code-go"');
+  });
+});
+
+describe('confetti', () => {
+  const fake = (reduced: boolean) => {
+    const timers: { fn: () => void; ms: number; live: boolean }[] = [];
+    const mk = () => ({ className: '', style: { setProperty: () => {} }, kids: [] as unknown[], removed: false,
+      setAttribute() {}, append(...n: unknown[]) { this.kids.push(...n); }, remove() { this.removed = true; } });
+    const mounted: ReturnType<typeof mk>[] = [];
+    const deps = { create: mk, mount: (l: any) => mounted.push(l), reducedMotion: () => reduced, random: () => 0.5,
+      setTimeout: (fn: () => void, ms: number) => { const t = { fn, ms, live: true }; timers.push(t); return t; },
+      clearTimeout: (h: any) => { h.live = false; } };
+    return { deps: deps as unknown as Parameters<typeof launchConfetti>[0], timers, mounted };
+  };
+  it('mounts a layer of pieces and removes it after the animation', () => {
+    const f = fake(false); const stop = launchConfetti(f.deps);
+    expect(stop).not.toBeNull(); expect(f.mounted).toHaveLength(1);
+    expect(f.mounted[0].className).toBe('confetti'); expect(f.mounted[0].kids).toHaveLength(CONFETTI_PIECES);
+    expect(f.timers[0].ms).toBe(CONFETTI_MAX_MS); f.timers[0].fn(); expect(f.mounted[0].removed).toBe(true);
+  });
+  it('skips entirely under prefers-reduced-motion', () => {
+    const f = fake(true); expect(launchConfetti(f.deps)).toBeNull(); expect(f.mounted).toHaveLength(0);
+  });
+  it('cancel removes the layer immediately and only once', () => {
+    const f = fake(false); const clears = vi.spyOn(f.deps, 'clearTimeout'); const stop = launchConfetti(f.deps)!;
+    const remove = vi.spyOn(f.mounted[0], 'remove');
+    stop(); stop(); f.timers[0].fn();
+    expect(remove).toHaveBeenCalledTimes(1); expect(clears).toHaveBeenCalledTimes(1); expect(f.timers[0].live).toBe(false);
+  });
+  it('celebration fires once per won round despite repeated roundend (reconnect) and ends on matchend', () => {
+    const stops: ReturnType<typeof vi.fn>[] = []; const launch = vi.fn(() => { const s = vi.fn(); stops.push(s); return s; });
+    const c = createCelebration(launch);
+    expect(c.won(1)).toBe(true); expect(c.won(1)).toBe(false); expect(launch).toHaveBeenCalledTimes(1);
+    c.end(); c.end(); expect(stops[0]).toHaveBeenCalledTimes(1);
+    expect(c.won(1)).toBe(false); // a replayed roundend after matchend must not restart effects
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+  it('celebration tolerates a skipped (reduced-motion) launch', () => {
+    const c = createCelebration(() => null); expect(c.won(2)).toBe(true); expect(() => c.end()).not.toThrow();
   });
 });

@@ -1,4 +1,4 @@
-import type { InputKind, Level, RoundLog, Snapshot } from '../sim';
+import { JUMP_TICKS_V2, type InputKind, type Level, type RoundLog, type Snapshot } from '../sim';
 
 export const SEAT_COLORS = ['#4CC9F0', '#F9C74F', '#B388FF'] as const;
 export const SEAT_GLYPHS = ['▲', '●', '■'] as const;
@@ -10,11 +10,13 @@ export const CHAT_BUDGET = 12;
 /** After a round timeout: "Timed out" alone, then an N-1 countdown; the server waits for both before the next round. */
 export const TIMED_OUT_MS = 2000, NEXT_ROUND_COUNT_S = 3;
 export const TIMEOUT_BETWEEN_MS = TIMED_OUT_MS + NEXT_ROUND_COUNT_S * 1000;
+/** After a successful capture the room stays open this long so participants can optionally exchange celebratory chat. */
+export const CELEBRATION_MS = 10_000;
 export const NAME_MAX = 16;
 export const INSTRUCTION = 'Work together.';
 
 export type ParticipantKind = 'human' | 'agent' | 'auto' | 'ai';
-export type Phase = 'lobby' | 'countdown' | 'playing' | 'between' | 'over';
+export type Phase = 'lobby' | 'countdown' | 'playing' | 'between' | 'celebrating' | 'over';
 
 export interface SeatInfo { filled: boolean; name: string; kind: ParticipantKind; connected: boolean }
 export interface ChatMsg {
@@ -25,8 +27,11 @@ export interface ChatMsg {
 export interface MatchResult { won: boolean; round: number; timeMs: number }
 export interface ParticipantChange { seat: number; name: string; kind: ParticipantKind; round: number; tick: number }
 
-/** Records written with this value use the current level scheme (easy/standard/hard as documented). */
-export const LEVEL_SCHEME = 2;
+/**
+ * Records written with this value use the current level scheme (easy/standard/hard as documented).
+ * 3: standard relocates every 18 s (scheme 2: 10 s). Absent: pre-revision levels.
+ */
+export const LEVEL_SCHEME = 3;
 
 export interface MatchRecord {
   /** Absent on records saved before the difficulty revision (legacy scheme, see migrateLegacyRecord). */
@@ -82,7 +87,11 @@ export function esc(s: string): string {
  */
 export function migrateLegacyRecord(record: MatchRecord): MatchRecord | null {
   if (record.levelScheme === LEVEL_SCHEME) return record;
-  if (record.level !== 'standard') return null;
+  if (record.levelScheme === 2) {
+    // Scheme 2: same levels, but standard relocated the puck every 10 s. Pin that per round so it replays exactly.
+    return { ...record, levelScheme: LEVEL_SCHEME, rounds: record.rounds.map((r) => (r.level === 'standard' ? { ...r, jumpTicks: JUMP_TICKS_V2 } : r)) };
+  }
+  if (record.levelScheme !== undefined || record.level !== 'standard') return null;
   return { ...record, levelScheme: LEVEL_SCHEME, level: 'easy', rounds: record.rounds.map((r) => ({ ...r, level: 'easy' as const })) };
 }
 

@@ -4,13 +4,16 @@ export class Net {
   ws: WebSocket | null = null;
   onmsg: (m: ServerMsg) => void = () => {};
   onclose: (code: number, reason: string) => void = () => {};
+  /** Time of the last message of any kind from the server (snaps, chat, pong). */
+  lastMsgAt = Date.now();
   private queue: string[] = [];
-  open(): void {
+  open(resume = false): void {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    const ws = new WebSocket(`${proto}://${location.host}/ws${resume ? '?resume=1' : ''}`);
+    this.lastMsgAt = Date.now();
     this.ws = ws;
     ws.onopen = () => { for (const q of this.queue) ws.send(q); this.queue = []; };
-    ws.onmessage = (e) => { try { this.onmsg(JSON.parse(String(e.data)) as ServerMsg); } catch { /* ignore malformed */ } };
+    ws.onmessage = (e) => { this.lastMsgAt = Date.now(); try { this.onmsg(JSON.parse(String(e.data)) as ServerMsg); } catch { /* ignore malformed */ } };
     ws.onclose = (e) => this.onclose(e.code, e.reason);
   }
   close(): void {

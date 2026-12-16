@@ -6,7 +6,7 @@ import { CORNERS, EDGES, Vec, clampToWalls, dist, edgeClearance } from './geomet
 import { rngNext } from './rng';
 
 /**
- * easy: one driver at a time, puck still. standard: easy + the puck teleports every JUMP_TICKS (10 s).
+ * easy: one driver at a time, puck still. standard: easy + the puck teleports every JUMP_TICKS (18 s).
  * hard: easy + the puck drifts in a straight line and bounces off the walls with small seeded jitter.
  */
 export type Level = 'easy' | 'standard' | 'hard';
@@ -27,7 +27,9 @@ export const RATE = 40; // u per second
 export const NUDGE = 3;
 export const TAP_TICKS = 9; // 150 ms
 export const STRAIN_TICKS = 18; // 300 ms
-export const JUMP_TICKS = 10 * TICK_HZ; // standard: puck relocates every 10 s
+export const JUMP_TICKS = 18 * TICK_HZ; // standard: puck relocates every 18 s
+/** Interval used by standard rounds recorded with levelScheme 2 (see migrateLegacyRecord). */
+export const JUMP_TICKS_V2 = 10 * TICK_HZ;
 export const PUCK_SPEED = 12; // hard: u per second (trap max is RATE = 40)
 export const BOUNCE_JITTER = 0.12; // hard: max +/- radians added to the direction on each bounce
 export const PUCK_MARGIN = TRAP_R; // puck centre stays this far from every wall, so the trap can always reach it
@@ -55,6 +57,7 @@ export interface SimState {
   working: boolean[];
   capture: number;
   jumpAt: number;
+  jumpTicks: number; // standard: ticks between relocations (per round, so old records replay exactly)
   pv: Vec; // hard: unit direction of puck travel
   jumps: number; // puck relocations so far (standard)
   bounces: number; // wall bounces so far (hard)
@@ -96,7 +99,8 @@ export function samplePuck(s: SimState): Vec {
   return best;
 }
 
-export function createSim(opts: { seed: number; level: Level; roundTicks?: number }): SimState {
+export function createSim(opts: { seed: number; level: Level; roundTicks?: number; jumpTicks?: number }): SimState {
+  const jumpTicks = opts.jumpTicks ?? JUMP_TICKS;
   const trap = { x: 0, y: 0 };
   const s: SimState = {
     seed: opts.seed >>> 0, level: opts.level, roundTicks: opts.roundTicks ?? ROUND_TICKS, tick: 0, rng: opts.seed >>> 0,
@@ -104,7 +108,7 @@ export function createSim(opts: { seed: number; level: Level; roundTicks?: numbe
     links: CORNERS.map((c) => ({ mode: 'rope' as LinkMode, L: dist(trap, c) + START_SLACK, strainUntil: -1, blockers: [] })),
     bHeld: [false, false, false], bSince: [-1, -1, -1], driver: -1, lastDrove: [-1, -1, -1],
     lastA: [-1, -1, -1], lastB: [-1, -1, -1], working: [false, false, false],
-    capture: 0, jumpAt: opts.level === 'standard' ? JUMP_TICKS : -1, pv: { x: 0, y: 0 }, jumps: 0, bounces: 0, status: 'playing', endTick: -1,
+    capture: 0, jumpTicks, jumpAt: opts.level === 'standard' ? jumpTicks : -1, pv: { x: 0, y: 0 }, jumps: 0, bounces: 0, status: 'playing', endTick: -1,
   };
   s.puck = samplePuck(s);
   if (opts.level === 'hard') { const a = rngNext(s) * Math.PI * 2; s.pv = { x: Math.cos(a), y: Math.sin(a) }; }
@@ -248,7 +252,7 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
   if (s.capture >= CAPTURE_TICKS) { s.status = 'won'; s.endTick = s.tick; return; }
   if (s.level === 'standard' && s.jumpAt >= 0 && s.tick >= s.jumpAt && s.capture === 0) {
     s.puck = samplePuck(s); // >=100u from the trap, so never inside the capture ring
-    s.jumpAt = s.tick + JUMP_TICKS;
+    s.jumpAt = s.tick + s.jumpTicks;
     s.jumps++;
   }
   // Hard: the capture check above uses the puck position from the end of the previous tick (a 0.2u lag).
@@ -301,13 +305,16 @@ export function snapshot(s: SimState): Snapshot {
 }
 
 export interface RoundLog {
-  round: number; seed: number; level: Level; roundTicks?: number; events: InputEvent[]; ticks: number;
+  round: number; seed: number; level: Level; roundTicks?: number;
+  /** Standard-level relocation interval override; absent = JUMP_TICKS. Set only by migration of older records. */
+  jumpTicks?: number;
+  events: InputEvent[]; ticks: number;
   result: 'won' | 'timeout' | 'aborted';
 }
 
 /** Re-simulate a round from seed + inputs. `onTick` is called after every step (and once at tick 0). */
 export function replayRound(log: RoundLog, onTick?: (s: SimState) => void): SimState {
-  const s = createSim({ seed: log.seed, level: log.level, roundTicks: log.roundTicks });
+  const s = createSim({ seed: log.seed, level: log.level, roundTicks: log.roundTicks, jumpTicks: log.jumpTicks });
   onTick?.(s);
   let idx = 0;
   const ev = log.events;
