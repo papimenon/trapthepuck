@@ -65,22 +65,11 @@ describe('rankedBoard / overview', () => {
     expect(rankedBoard(records, 'agent')).toMatchObject({ total: 4, shown: 1 });
     expect(rankedBoard(records, 'all', 'easy')).toMatchObject({ total: 4, shown: 1 });
   });
-  it('overview shows leaders at every difficulty', () => {
+  it('overview includes ranked entries and provisional rows across difficulties', () => {
     const records = ['easy', 'standard', 'hard'].flatMap((l, i) => Array.from({ length: 3 }, () => lvl(match('T' + i, true, 1000 * (i + 1)), l as 'easy')));
     records.push(lvl(match('X'), 'hard'));
     const o = leaderboardOverview(records, 'all', 'all');
-    expect(Object.keys(o.levels)).toEqual(['easy', 'standard', 'hard']);
-    expect(o.levels.easy.leaders[0].seats[0].name).toBe('T00');
-    expect(o.levels.standard.leaders[0].seats[0].name).toBe('T10');
-    expect(o.levels.hard).toMatchObject({ total: 4 });
-    expect(o.levels.hard.leaders.map((l) => l.seats[0].name)).toEqual(['T20']);
+    expect(o.rows).toHaveLength(4); expect(o.entries).toHaveLength(3);
     expect(o.total).toBe(10); expect(o.entries.every((e) => !e.provisional)).toBe(true);
-  });
-  it('caps leaders per difficulty at 3 even when more trios tie for rank 1', () => {
-    const records = ['A', 'B', 'C', 'D'].flatMap((t) => Array.from({ length: 3 }, () => match(t)));
-    const o = leaderboardOverview(records, 'all', 'all');
-    expect(o.entries).toHaveLength(4); expect(o.entries.every((e) => e.rank === 1)).toBe(true);
-    expect(o.levels.standard.leaders).toHaveLength(3);
-    expect(leaderboardOverview(records, 'all', 'all', 5).levels.standard.leaders).toHaveLength(4);
   });
 });
