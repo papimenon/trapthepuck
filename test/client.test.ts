@@ -154,6 +154,25 @@ describe('timeout sequence', () => {
   });
 });
 
+import { readFileSync } from 'node:fs';
+describe('start screen markup', () => {
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const start = html.slice(html.indexOf('id="start-screen"'), html.indexOf('id="code-screen"'));
+  const code = html.slice(html.indexOf('id="code-screen"'), html.indexOf('id="game"'));
+  it('has one row of Host, Play, Join, Watch with Host primary', () => {
+    const row = start.slice(start.indexOf('id="start-buttons"'));
+    const buttons = [...row.slice(0, row.indexOf('</div>')).matchAll(/<button id="([\w-]+)"([^>]*)>([^<]*)<\/button>/g)];
+    expect(buttons.map((b) => b[3])).toEqual(['Host', 'Play', 'Join', 'Watch']);
+    expect(buttons.filter((b) => b[2].includes('primary')).map((b) => b[3])).toEqual(['Host']);
+  });
+  it('keeps the code input off the start screen, on the code screen with back + submit', () => {
+    expect(start).not.toContain('id="code"');
+    expect(code).toContain('id="code"');
+    expect(code).toContain('id="code-back"');
+    expect(code).toContain('id="code-go"');
+  });
+});
+
 describe('confetti', () => {
   const fake = (reduced: boolean) => {
     const timers: { fn: () => void; ms: number; live: boolean }[] = [];

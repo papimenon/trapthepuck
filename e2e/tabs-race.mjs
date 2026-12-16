@@ -85,7 +85,7 @@ try {
     await idle.goto(`http://localhost:${port}/replay/`);
     await idle.goBack({ waitUntil: 'commit' });
     await idle.waitForFunction(() => (window.__shows || []).includes(true), null, { timeout: 10000 });
-    await idle.fill('#code', room); await idle.click('#join'); await joined(idle);
+    await idle.click('#goto-join'); await idle.fill('#code', room); await idle.click('#code-go'); await joined(idle);
     const seatI = await seatOf(idle);
     const tokI = await idle.evaluate((c) => JSON.parse(sessionStorage.getItem('ttp-token-' + c)).token, room);
     const snapI = await idle.evaluate(() => ({ ss: { ...sessionStorage }, name: window.name }));
