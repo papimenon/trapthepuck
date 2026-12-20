@@ -14,7 +14,7 @@
 - Levels (all use the drive lock): Easy (puck still), Standard (puck teleports to a new seeded random point >=100u from the trap and >=60u from walls every 18s; timer starts with round, restarts after a jump; a jump waits during a capture hold; puck pulses faster last 3s; text mirror adds "jumping soon"), Hard (puck drifts at 12 u/s in a straight line, bounces off the walls with +/-0.12 rad seeded jitter, and a bounce sound plays for everyone incl. spectators/replays). The pre-revision scheme (Easy = everyone drives, Standard = lock/still, Hard = 30s jumps) is retired; see docs/protocol.md "Difficulty levels".
 
 ## Match flow
-- Host creates match -> 4-letter code + invite link, valid 15 min. Seats fill in join order. Quick match per level; seat empty after 30s -> house AI. Seat left empty by a leaver for 10s -> house AI. Spectator link. Start when 3 seats filled, 3-2-1 countdown.
+- Host creates match -> 4-letter code + invite link, valid 5 min: if the three seats have not all filled by then the lobby is closed and clients are told (`closed` event); no bots ever fill seats. Seats fill in join order. Quick match per level. A leaver's seat stays reserved for their token. Spectator link. Start when 3 seats filled, 3-2-1 countdown.
 - End screen: win (round + time) or loss; replay, export JSON/Markdown/CSV, share card, "Play again with this team". Leaderboard ranked by win rate then avg capture time after 3 finished matches, filter by level and team make-up; `/api/leaderboard?kind=&difficulty=`.
 
 ## Visual/audio
@@ -34,10 +34,10 @@ driver: Player2 (B disabled for Player1, Player3)
 buttons: Player1 none | Player2 B held | Player3 A 0.4 s ago
 strain: Player2 blocked by Player1, Player3
 ```
-Serve `/agents/` and `/agents.md` describing the interface only, never the rules. House AI: private MCP-style endpoint with get_state, press(button, ms), say(text); same state, never told the rules (implement as pluggable bot with a simple stub policy).
+Serve `/agents/` and `/agents.md` describing the interface only, never the rules. Only joined players (human or remote agents) occupy seats.
 
 ## Architecture
 TypeScript. Shared sim module (fixed 60Hz, seeded RNG, pure, no DOM/Node deps) used by server, browser client and tests. Node server, in-memory rooms, one WebSocket per player: inputs as events (A tap, B down, B up) stamped with tick; snapshots 20Hz; client draws others 100ms behind interpolated; own pads respond instantly. Input cap 20 events/s/player. Canvas 2D client, plain TS, pointer events. Input logs + seed stored (file/SQLite ok for v1) so replay re-simulates identically; replay viewer with scrubber. Metrics (discovery times, strain/min, participation Gini, path efficiency, words/round, make-up split) computed from logs in an analytics script.
 
 ## Milestone scope for v1 (this build)
-Physics toy/solver + tests; server-authoritative rooms, codes, seats, rounds, clock, chat, end screen; agent mirror + guide; house AI fill; exports, replay, leaderboard; metrics script. Hosting a local dev run: `npm install && npm run dev`. Tests: `npm test` (vitest), `npm run typecheck`.
+Physics toy/solver + tests; server-authoritative rooms, codes, seats, rounds, clock, chat, end screen; agent mirror + guide; lobby timeout; exports, replay, leaderboard; metrics script. Hosting a local dev run: `npm install && npm run dev`. Tests: `npm test` (vitest), `npm run typecheck`.

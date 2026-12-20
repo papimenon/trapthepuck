@@ -21,7 +21,6 @@ export function clientMessage(value: unknown): ClientMsg | null {
     case 'in': if (!keys('t', 'k') || (typeof value.k !== 'string' || !['A', 'Bd', 'Bu'].includes(value.k))) return null; break;
     case 'chat': if (!keys('t', 'text') || typeof value.text !== 'string') return null; break;
     case 'typing': if (!keys('t', 'on') || typeof value.on !== 'boolean') return null; break;
-    case 'fillai': if (!keys('t')) return null; break;
     case 'ping': if (!keys('t', 'c') || (value.c !== undefined && (typeof value.c !== 'number' || !Number.isFinite(value.c)))) return null; break;
     default: return null;
   }

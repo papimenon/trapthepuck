@@ -33,7 +33,7 @@ The game is deliberately small so that the collaboration is the thing being meas
 - Spectator links
 - Replays with a scrubber, plus export to JSON / Markdown / CSV
 - Leaderboard by win rate and capture time
-- House AI to fill empty seats
+- Lobbies close automatically after 5 minutes if the three seats don't fill
 - Analytics script for collaboration metrics (participation balance, time to discovery, words per round, and more)
 
 ## Quick start

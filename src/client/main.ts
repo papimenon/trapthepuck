@@ -129,13 +129,14 @@ function showDisconnect(reason: string, retrying: boolean): void {
 }
 const rc = new Reconnector({ connect: () => reconnect() });
 const OVERLAY_DELAY_MS = 1200;
-let disconnectTimer = 0, terminal = false;
+let disconnectTimer = 0, terminal = false, closedByServer = false;
 const cancelDisconnect = (): void => { clearTimeout(disconnectTimer); disconnectTimer = 0; };
 function onClosed(c: number, reason: string): void {
+  if (closedByServer) return; // the server told us why (e.g. lobby timeout): keep that message, never retry
   if (c === 4001 && joinArgs) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; } // taken over: never reclaim on retry/Reload
   const resumable = !!joinArgs && (joinArgs.kind === 'spectator' || !!joinArgs.token);
   const d = rc.onClosed(c, reason, resumable);
-  cancelDisconnect(); terminal = !d.retrying;
+  cancelDisconnect(); terminal = !d.retrying; if (terminal) rc.dispose();
   // Transient drops usually heal on the first retry: hold the ⚡ overlay back so they don't flash. Terminal closes show at once.
   if (d.retrying) disconnectTimer = window.setTimeout(() => { disconnectTimer = 0; showDisconnect(d.reason, true); }, OVERLAY_DELAY_MS);
   else showDisconnect(d.reason, false);
@@ -147,15 +148,18 @@ function checkLive(): void {
   // A quick-match has no room to resume, so a connect stuck past the timeout fails back to the lobby instead of re-joining anything.
   if (quickPending && !joined && net.ws?.readyState === 0 && Date.now() - net.lastMsgAt > CONNECT_MS) { restoreLobby('connection failed'); return; }
   if (quickPending) return;
-  if (!joinArgs || terminal || !net.ws) return; // no ws: back at the lobby, nothing to resume
-  if (net.ws.readyState === 0) { if (Date.now() - net.lastMsgAt > CONNECT_MS) rc.retryNow(); return; } // CONNECTING stuck too long
-  if (net.ws.readyState !== 1 || Date.now() - net.lastMsgAt > STALE_MS) rc.retryNow();
+  if (!joinArgs || terminal || !net.ws || rc.pending) return; // a retry is already scheduled; no ws: back at the lobby, nothing to resume
+  // Watchdog reconnects go through the same counted policy as real closes, so MAX_RETRIES applies and terminal states stay terminal.
+  // A CLOSING socket is about to report its real close code (maybe terminal): wait for it rather than guess.
+  if (net.ws.readyState === 2) return;
+  if (net.ws.readyState === 0) { if (Date.now() - net.lastMsgAt > CONNECT_MS) onClosed(1006, 'Connection lost'); return; } // CONNECTING stuck too long
+  if (net.ws.readyState !== 1 || Date.now() - net.lastMsgAt > STALE_MS) onClosed(1006, 'Connection lost');
 }
 window.setInterval(() => { checkLive(); if (!terminal && net.ws?.readyState === 1 && joined) net.send({ t: 'ping', c: Date.now() }); }, PING_MS);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkLive(); });
 window.addEventListener('online', checkLive);
 function reconnect(): void {
-  if (!joinArgs) return;
+  if (!joinArgs || closedByServer) return;
   // Resume with the token the server issued, not the one we first joined with.
   const st = store();
   const token = (st && loadToken(st, joinArgs.code)) || joinArgs.token;
@@ -193,7 +197,6 @@ function renderWaiting(): void {
     const seats = el('div', 'seats');
     i.seats.forEach((s, k) => { const x = el('span', 'seat' + (s.filled ? ' on' : ''), SEAT_GLYPHS[k]); x.style.color = SEAT_COLORS[k]; seats.append(x); });
     o.append(seats);
-    if (i.seats.some((s) => !s.filled) && (hosting || (!spectator && i.host === seat))) { const b = el('button', '', 'AI'); b.onclick = () => net.send({ t: 'fillai' }); o.append(b); }
     const sp = el('a', 'small', 'spectate'); (sp as HTMLAnchorElement).href = `/?code=${i.code}&kind=spectator`; o.append(sp);
   });
 }
@@ -270,6 +273,12 @@ net.onmsg = (m: ServerMsg): void => {
     case 'err':
       if (!joined && joinArgs?.token && m.msg === 'Seat token expired' && !joinArgs.kind.startsWith('s')) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined }); break; }
       if (!joined) restoreLobby(m.msg); else if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
+    case 'closed':
+      closedByServer = true; terminal = true; rc.dispose(); cancelDisconnect(); cancelTimeout(); snd.stopLoops();
+      overlay((o) => {
+        o.append(el('div', '', m.msg));
+        const b = el('button', '', 'Back to menu'); b.onclick = () => location.assign('/'); o.append(b);
+      }); break;
     case 'pong': break;
   }
 };
@@ -315,7 +324,7 @@ function addChat(m: ChatMsg): void {
   chatLog.scrollTop = chatLog.scrollHeight;
 }
 function kindTag(k: ParticipantKind): HTMLElement | null {
-  const t = k === 'agent' ? 'agent' : k === 'auto' ? 'auto' : k === 'ai' ? 'AI' : '';
+  const t = k === 'agent' ? 'agent' : k === 'auto' ? 'auto' : '';
   return t ? el('span', 'tag', t) : null;
 }
 const chatInput = $<HTMLInputElement>('chat-input');

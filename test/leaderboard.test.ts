@@ -33,10 +33,10 @@ describe('leaderboard', () => {
     expect(leaderboard(records, 'agent', 'standard')).toHaveLength(1);
     expect(leaderboard(records, 'mixed')).toHaveLength(0);
   });
-  it('counts AI backfills in the make-up, and treats declared and automated agents as agents', () => {
+  it('counts replaced contributors in the make-up, and treats declared and automated agents as agents', () => {
     const record = match('A');
     record.participants = record.seats.map((s, seat) => ({ ...s, seat, round: 0, tick: 0 }));
-    record.participants.push({ name: 'House AI', kind: 'ai', seat: 0, round: 1, tick: 600 });
+    record.participants.push({ name: 'Late agent', kind: 'agent', seat: 0, round: 1, tick: 600 });
     expect(teamKind(record)).toBe('mixed');
     expect(teamKind(match('B', true, 1000, 'auto'))).toBe('agent');
     expect(leaderboard([record, record, record], 'mixed')[0].seats).toHaveLength(4);

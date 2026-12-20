@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEAVE_FILL_MS, LEFT_GRACE_MS, LOBBY_TTL, QUICK_FILL_MS } from '../src/server/room';
+import { Room, DEFAULT_ROUND_TICKS, INPUT_CAP, EMPTY_GRACE_MS, LEFT_GRACE_MS, LOBBY_CLOSED_MSG, LOBBY_TIMEOUT_MS, LOBBY_TTL } from '../src/server/room';
 import { replayRound, snapshot } from '../src/sim';
 import { CELEBRATION_MS, type ServerMsg } from '../src/shared/protocol';
 
@@ -36,14 +36,14 @@ describe('rooms and lifecycle', () => {
     expect(observer.messages.filter((m) => m.t === 'chat')[0].m.text).toBe('Work together.');
   });
 
-  it('expires invitation codes at exactly 15 minutes', () => {
+  it('expires invitation codes at exactly 5 minutes', () => {
     const room = makeRoom();
     const joined = room.join(peer().ws, {})!;
     vi.setSystemTime(room.expiresAt);
     expect(room.join(peer().ws, {})).toBeNull();
     expect(room.join(peer().ws, { kind: 'spectator' })).toBeNull();
     expect(room.join(peer().ws, { token: joined.token })?.seat).toBe(0);
-    expect(room.expiresAt - room.createdAt).toBe(LOBBY_TTL);
+    expect(room.expiresAt - room.createdAt).toBe(LOBBY_TIMEOUT_MS);
     expect(room.update(Date.now())).toBe(false);
   });
 
@@ -58,26 +58,26 @@ describe('rooms and lifecycle', () => {
     if (phase === 'over') expect(spectator.messages.at(-1)?.t).toBe('matchend');
   });
 
-  it('keeps a new lobby available for its first player without allowing AI-only matches', () => {
+  it('keeps a new lobby with only a spectator open and never records it', () => {
     const room = makeRoom({ quick: true });
     const finish = vi.fn(); room.onFinish = finish;
     room.join(peer().ws, { kind: 'spectator' });
-    room.fillWithAi(); advance(room, QUICK_FILL_MS);
+    advance(room, LOBBY_TIMEOUT_MS - 1000);
     expect(room.filled()).toBe(0); expect(room.phase).toBe('lobby');
     expect(room.update(Date.now())).toBe(true);
     room.abort();
     expect(room.record).toBeNull(); expect(finish).not.toHaveBeenCalled();
   });
 
-  it.each(['lobby', 'countdown', 'playing', 'between'] as const)('closes an abandoned %s before any AI backfill', (phase) => {
-    const room = makeRoom({ quick: true }), player = peer();
+  it.each(['countdown', 'playing', 'between'] as const)('closes an abandoned %s once every player has left', (phase) => {
+    const room = makeRoom({ quick: true }), player = peer(), others = [peer(), peer()];
     const finish = vi.fn(); room.onFinish = finish;
     room.join(player.ws, {}); room.join(peer().ws, { kind: 'spectator' });
-    if (phase !== 'lobby') { room.fillWithAi(); room.update(Date.now()); }
+    others.forEach((o) => room.join(o.ws, {})); room.update(Date.now());
     if (phase === 'playing' || phase === 'between') advance(room, 3000);
     if (phase === 'between') room.phase = 'between';
-    room.leave(player.ws);
-    vi.setSystemTime(Date.now() + QUICK_FILL_MS);
+    room.leave(player.ws); others.forEach((o) => room.leave(o.ws));
+    vi.setSystemTime(Date.now() + EMPTY_GRACE_MS);
     expect(room.update(Date.now())).toBe(false);
     expect(room.phase).toBe('over'); expect(room.seats[0]?.kind).toBe('human');
     expect(room.round).toBe(phase === 'playing' || phase === 'between' ? 1 : 0);
@@ -90,27 +90,25 @@ describe('rooms and lifecycle', () => {
   });
 
   it('does not count a closing socket as a connected player', () => {
-    const room = makeRoom(), player = peer();
-    room.join(player.ws, {}); room.fillWithAi();
-    Object.defineProperty(player.ws, 'readyState', { value: 2 });
+    const room = makeRoom(), players = start(room);
+    for (const p of players) Object.defineProperty(p.ws, 'readyState', { value: 2 });
     const t0 = Date.now();
     expect(room.humans()).toBe(0); // a CLOSING socket is not a connected player...
     expect(room.update(t0)).toBe(true); // ...but gets the same short grace as a closed one
     expect(room.update(t0 + EMPTY_GRACE_MS + 1)).toBe(false);
-    expect(room.record).toBeNull(); expect(room.round).toBe(0);
+    expect(room.round).toBe(1);
   });
 
   it('gives a dropped lone human a short grace period before removing the room', () => {
-    const room = makeRoom(), player = peer();
-    room.join(player.ws, {}); room.fillWithAi();
+    const room = makeRoom(), players = start(room);
     const t0 = Date.now();
-    room.leave(player.ws);
+    players.forEach((p) => room.leave(p.ws));
     expect(room.update(t0 + EMPTY_GRACE_MS - 1)).toBe(true);
     expect(room.update(t0 + EMPTY_GRACE_MS + 1)).toBe(false);
   });
   it('a human who returns inside the grace period keeps the room', () => {
     const room = makeRoom(), player = peer();
-    room.join(player.ws, {}); const tok = room.seats[0]!.token; room.fillWithAi();
+    room.join(player.ws, {}); const tok = room.seats[0]!.token;
     const t0 = Date.now(); room.leave(player.ws);
     expect(room.update(t0 + 500)).toBe(true);
     expect(room.join(peer().ws, { token: tok })?.seat).toBe(0);
@@ -228,10 +226,10 @@ describe('rooms and lifecycle', () => {
     expect(room.record?.chat.filter((c) => !c.system).map((c) => c.text)).toEqual(['just in time']);
   });
 
-  it('never backfills House AI after the win: roster and classification stay all-human', () => {
+  it('keeps the roster and classification all-human after a player leaves post-win', () => {
     const room = makeRoom(), peers = start(room), finish = vi.fn(); room.onFinish = finish; win(room);
     room.leave(peers[2].ws);
-    advance(room, LEAVE_FILL_MS + 1000);
+    advance(room, 11_000);
     expect(room.seats.map((p) => p?.kind)).toEqual(['human', 'human', 'human']);
     advance(room, CELEBRATION_MS);
     expect(room.record?.seats.map((x) => x.kind)).toEqual(['human', 'human', 'human']);
@@ -346,57 +344,128 @@ describe('deferred left announcement', () => {
   });
   it('flushes an expired pending left before a rejoin that beats update()', () => {
     const room = makeRoom(), a = peer(), b = peer();
-    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.join(a.ws, {}); room.join(b.ws, {}); room.phase = 'between'; const tok = room.seats[0]!.token;
     room.leave(a.ws); vi.setSystemTime(Date.now() + LEFT_GRACE_MS + 1); // no update() tick
     room.join(peer().ws, { token: tok });
     expect(texts(room)).toEqual(expect.arrayContaining(['Player1 left', 'Player1 is back']));
   });
   it('still announces back after a left that was announced', () => {
     const room = makeRoom(), a = peer(), b = peer();
-    room.join(a.ws, {}); room.join(b.ws, {}); const tok = room.seats[0]!.token;
+    room.join(a.ws, {}); room.join(b.ws, {}); room.phase = 'between'; const tok = room.seats[0]!.token;
     room.leave(a.ws); advance(room, LEFT_GRACE_MS + 1);
     room.join(peer().ws, { token: tok });
     expect(texts(room)).toEqual(expect.arrayContaining(['Player1 left', 'Player1 is back']));
   });
 });
 
-describe('AI fills', () => {
-  it('fills quick matches after exactly 30 seconds, never private lobbies', () => {
+describe('lobby timeout (no house AI)', () => {
+  it('never seats a bot: empty seats stay empty past the old 30s fill, for quick and private lobbies', () => {
     const quick = makeRoom({ quick: true }), privateRoom = makeRoom();
     quick.join(peer().ws, {}); privateRoom.join(peer().ws, {});
-    advance(quick, QUICK_FILL_MS - 1); expect(quick.filled()).toBe(1);
-    advance(quick, 1); privateRoom.update(Date.now());
-    expect(quick.info().seats.map((s) => s.kind)).toEqual(['human', 'ai', 'ai']);
-    expect(quick.phase).toBe('countdown'); expect(privateRoom.filled()).toBe(1);
+    for (const ms of [31_000, 120_000]) { vi.setSystemTime(Date.now() + ms); quick.update(Date.now()); privateRoom.update(Date.now()); } // 2.5 minutes in
+    for (const r of [quick, privateRoom]) {
+      expect(r.filled()).toBe(1); expect(r.phase).toBe('lobby');
+      expect(r.info().seats.map((x) => x.filled)).toEqual([true, false, false]);
+      expect(r.participants.every((x) => x.kind === 'human')).toBe(true);
+    }
+    expect('fillWithAi' in quick).toBe(false);
   });
 
-  it.each(['lobby', 'playing'] as const)('reserves a leaver seat for 10 seconds during %s, then fills it', (phase) => {
-    const room = makeRoom(), p = phase === 'playing' ? start(room)[0] : peer();
-    if (phase === 'lobby') { room.join(p.ws, {}); room.join(peer().ws, {}); }
-    const token = room.seats[0]!.token;
-    room.leave(p.ws); advance(room, LEAVE_FILL_MS - 1);
-    expect(room.seats[0]?.kind).toBe('human');
-    advance(room, 1); expect(room.seats[0]?.kind).toBe('ai');
+  it('shuts down an unfilled lobby after exactly 5 minutes, notifying clients and keeping nothing recorded', () => {
+    expect(LOBBY_TIMEOUT_MS).toBe(5 * 60_000);
+    const room = makeRoom(), a = peer(), watcher = peer(), finish = vi.fn(); room.onFinish = finish;
+    room.join(a.ws, {}); room.join(peer().ws, {}); room.join(watcher.ws, { kind: 'spectator' });
+    vi.setSystemTime(room.createdAt + LOBBY_TIMEOUT_MS - 1);
+    expect(room.update(Date.now())).toBe(true); expect(room.phase).toBe('lobby');
+    expect(a.messages.some((m) => m.t === 'closed')).toBe(false);
+    vi.setSystemTime(room.createdAt + LOBBY_TIMEOUT_MS);
+    expect(room.update(Date.now())).toBe(false);
+    const expected = { t: 'closed', reason: 'lobby-timeout', msg: LOBBY_CLOSED_MSG };
+    expect(a.messages.filter((m) => m.t === 'closed')).toEqual([expected]);
+    expect(watcher.messages.filter((m) => m.t === 'closed')).toEqual([expected]);
+    expect(room.phase).toBe('over'); expect(room.record).toBeNull(); expect(finish).not.toHaveBeenCalled();
+    expect(room.update(Date.now())).toBe(false);
+    expect(a.messages.filter((m) => m.t === 'closed')).toHaveLength(1); // announced once
+  });
+
+  it('cancels the timeout once all three seats fill and starts normally', () => {
+    const room = makeRoom();
+    room.join(peer().ws, {}); room.join(peer().ws, {});
+    advance(room, LOBBY_TIMEOUT_MS - 2000);
+    const last = peer(); room.join(last.ws, {});
+    room.update(Date.now()); expect(room.phase).toBe('countdown');
+    advance(room, 3000); expect(room.phase).toBe('playing');
+    vi.setSystemTime(room.createdAt + LOBBY_TIMEOUT_MS + 1000); // past the lobby deadline: the game is unaffected
+    expect(room.update(Date.now())).toBe(true); expect(room.phase).toBe('playing');
+    expect(last.messages.some((m) => m.t === 'closed')).toBe(false);
+  });
+
+  it('starts a lobby that fills just before the deadline instead of closing it (boundary race)', () => {
+    const room = makeRoom(), peers = [peer(), peer(), peer()];
+    room.join(peers[0].ws, {}); room.join(peers[1].ws, {});
+    vi.setSystemTime(room.createdAt + LOBBY_TIMEOUT_MS - 1);
+    expect(room.join(peers[2].ws, {})?.seat).toBe(2);
+    vi.setSystemTime(room.createdAt + LOBBY_TIMEOUT_MS);
+    expect(room.update(Date.now())).toBe(true);
+    expect(room.phase).toBe('countdown');
+    expect(peers.some((p) => p.messages.some((m) => m.t === 'closed'))).toBe(false);
+    advance(room, 3000); expect(room.phase).toBe('playing');
+  });
+
+  it('keeps an abandoned lobby for the full 5 minutes, then announces closed', () => {
+    const room = makeRoom(), host = peer(), player = peer();
+    room.join(host.ws, { kind: 'spectator' }); room.join(player.ws, {});
+    vi.setSystemTime(room.createdAt + 1000); room.leave(player.ws);
+    for (const at of [16_000, 60_000, LOBBY_TIMEOUT_MS - 1]) { vi.setSystemTime(room.createdAt + at); expect(room.update(Date.now())).toBe(true); }
+    expect(host.messages.some((m) => m.t === 'closed')).toBe(false);
+    vi.setSystemTime(room.createdAt + LOBBY_TIMEOUT_MS);
+    expect(room.update(Date.now())).toBe(false);
+    expect(host.messages.filter((m) => m.t === 'closed')).toEqual([{ t: 'closed', reason: 'lobby-timeout', msg: LOBBY_CLOSED_MSG }]);
+  });
+
+  it('starts only with three connected players: a pre-start leaver frees the seat so the lobby can refill', () => {
+    const room = makeRoom(), [a, b, c] = [peer(), peer(), peer()];
+    room.join(a.ws, {}); room.join(b.ws, {}); room.join(c.ws, {});
+    room.leave(c.ws); // dropped before the first update(): 2 connected, 3 occupied
+    room.update(Date.now()); expect(room.phase).toBe('lobby');
+    advance(room, LEFT_GRACE_MS + 1);
+    expect(room.seats[2]).toBeNull(); expect(room.phase).toBe('lobby');
+    const late = peer(); expect(room.join(late.ws, {})?.seat).toBe(2);
+    room.update(Date.now()); expect(room.phase).toBe('countdown');
+  });
+
+  it('rejects (rather than crashes on) a token reconnect that lands exactly when the lobby seat is released', () => {
+    const room = makeRoom(), [a, b] = [peer(), peer()], c = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); room.join(c.ws, {}); const token = room.seats[2]!.token;
+    room.leave(c.ws);
+    vi.setSystemTime(Date.now() + LEFT_GRACE_MS + 1); // no update() tick: the release is still pending
+    const again = peer();
+    expect(() => room.join(again.ws, { token })).not.toThrow();
     expect(room.join(peer().ws, { token })).toBeNull();
-    expect(room.participants.map((p) => p.kind)).toContain('ai');
+    expect(again.messages.at(-1)).toEqual({ t: 'err', msg: 'Seat token expired' });
   });
 
-  it('cancels backfill when a leaver returns in time and migrates host', () => {
+  it('never starts a round with fewer than three connected players: a departure mid-countdown returns to the lobby', () => {
+    const room = makeRoom(), peers = [peer(), peer(), peer()];
+    peers.forEach((p) => room.join(p.ws, {}));
+    room.update(Date.now()); expect(room.phase).toBe('countdown');
+    advance(room, 1000); room.leave(peers[2].ws);
+    advance(room, 2100);
+    expect(room.phase).toBe('lobby'); expect(room.round).toBe(0); expect(room.sim).toBeNull();
+    expect(room.seats[2]).toBeNull(); expect(room.filled()).toBe(2);
+    const late = peer(); expect(room.join(late.ws, {})?.seat).toBe(2); // a replacement can take the freed seat
+    room.update(Date.now()); expect(room.phase).toBe('countdown');
+    advance(room, 3000); expect(room.phase).toBe('playing'); expect(room.humans()).toBe(3);
+  });
+
+  it('reserves a leaver seat for them and never backfills it', () => {
     const room = makeRoom(), peers = start(room), token = room.seats[0]!.token;
     room.leave(peers[0].ws); expect(room.host).toBe(1);
-    advance(room, 9999); room.join(peer().ws, { token }); advance(room, 2);
-    expect(room.seats[0]?.kind).toBe('human');
+    advance(room, 60_000);
+    expect(room.seats[0]?.kind).toBe('human'); expect(room.seats[0]?.ws).toBeNull();
+    expect(room.participants.every((p) => p.kind === 'human')).toBe(true);
+    room.join(peer().ws, { token });
     expect(room.seats[0]?.ws).not.toBeNull();
-  });
-
-  it('gives pluggable bots only the public mirror and rate-limited verbs', () => {
-    let view: Record<string, unknown> = {};
-    const room = new Room('TEST', { level: 'easy', quick: false, chatBudget: false, roundTicks: 60 }, Date.now,
-      () => ({ tick(api) { view = api.get_state(); api.press('B', 20); api.say('hello'); } }));
-    room.join(peer().ws, {}); room.fillWithAi(); room.update(Date.now()); advance(room, 3000); advance(room, 50); advance(room, 50);
-    expect(view.instruction).toBe('Work together.'); expect(view.seed).toBeUndefined(); expect(view.events).toBeUndefined();
-    expect(room.events.some((e) => e.kind === 'Bu')).toBe(true);
-    expect(room.chat.filter((m) => m.kind === 'ai')).toHaveLength(2);
   });
 });
 
@@ -414,16 +483,6 @@ describe('rate limits and chat', () => {
     expect(room.events.filter((e) => e.kind === 'Bu')).toHaveLength(1);
     room.abort();
     expect(snapshot(replayRound(room.logs[0]))).toEqual(snapshot(room.sim!));
-  });
-
-  it('releases a house bot hold even after its input window fills', () => {
-    const room = new Room('TEST', { level: 'standard', quick: false, chatBudget: false, roundTicks: 60 }, Date.now, () => ({ tick() {} }));
-    room.join(peer().ws, {}); room.fillWithAi(); room.update(Date.now()); advance(room, 3000);
-    room.aiApi(1).press('B', 100);
-    for (let i = 1; i < INPUT_CAP; i++) expect(room.input(1, 'A')).toBe(true);
-    advance(room, 50); expect(room.sim?.bHeld[1]).toBe(true);
-    advance(room, 50); expect(room.sim?.bHeld[1]).toBe(false);
-    expect(room.seats[1]?.pending).toEqual([]);
   });
 
   it('limits accepted inputs to 20 per rolling second per player', () => {

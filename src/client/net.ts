@@ -19,7 +19,7 @@ export class Net {
   close(): void {
     const ws = this.ws;
     this.ws = null; this.queue = [];
-    if (ws) { ws.onclose = null; ws.onmessage = null; ws.close(); }
+    if (ws) { ws.onmessage = null; ws.onclose = null; ws.close(); }
   }
   send(m: ClientMsg): void {
     const d = JSON.stringify(m);
