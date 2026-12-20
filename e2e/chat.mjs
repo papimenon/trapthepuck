@@ -82,7 +82,7 @@ try {
   await host.screenshot({ path: `${shots}/desktop-lobby.png` });
   await phone.screenshot({ path: `${shots}/phone-lobby.png` });
   await spec.screenshot({ path: `${shots}/spectator.png` });
-  // into play (AI fill is not needed: 3 humans/spectator seats are filled by Ann, Bob, Cy)
+  // into play (3 seats are filled by Ann, Bob, Cy)
   const hosterSeesStart = hoster.waitForFunction(() => document.querySelector('#arena-state').textContent.includes('status playing'), null, { timeout: 20000 });
   await host.waitForFunction(() => document.body.dataset.view !== undefined && document.querySelector('#overlay.hidden'), null, { timeout: 15000 }).catch(() => {});
   await host.waitForTimeout(1500);
@@ -91,13 +91,13 @@ try {
   await host.waitForFunction(() => document.querySelector('#arena-state').textContent.includes('status playing'), null, { timeout: 20000 });
   await hosterSeesStart;
   assert.ok(!(await hoster.isVisible('#pads')), 'host still seatless once the game starts');
-  // a fresh Host sees the AI fill button and can use it once a player is seated
+  // a fresh Host sees no AI fill button; two more players join Solo's lobby and the game starts
   const h2 = await open({ width: 1280, height: 800 }, 'Hoster2'); await h2.click('#host'); await h2.waitForSelector('#overlay .code');
-  assert.ok(await h2.locator('#overlay button', { hasText: 'AI' }).isVisible(), 'Host sees AI fill button');
+  assert.equal(await h2.locator('#overlay button', { hasText: 'AI' }).count(), 0, 'no AI fill button');
   const code2 = (await h2.textContent('#overlay .code')).trim();
   const solo = await open({ width: 1280, height: 800 }, 'Solo'); await solo.click('#goto-join'); await solo.fill('#code', code2); await solo.click('#code-go');
   await solo.waitForSelector('#chat-input');
-  await h2.click('#overlay button:text("AI")');
+  for (const n of ['Dee', 'Eve']) { const p = await open({ width: 1280, height: 800 }, n); await p.click('#goto-join'); await p.fill('#code', code2); await p.click('#code-go'); }
   await h2.waitForFunction(() => document.querySelector('#arena-state').textContent.includes('status playing'), null, { timeout: 25000 });
   // typing dots broadcast (snapshots carry them while playing)
   await bob.focus('#chat-input'); await bob.keyboard.type('typ');

@@ -129,9 +129,10 @@ function showDisconnect(reason: string, retrying: boolean): void {
 }
 const rc = new Reconnector({ connect: () => reconnect() });
 const OVERLAY_DELAY_MS = 1200;
-let disconnectTimer = 0, terminal = false;
+let disconnectTimer = 0, terminal = false, closedByServer = false;
 const cancelDisconnect = (): void => { clearTimeout(disconnectTimer); disconnectTimer = 0; };
 function onClosed(c: number, reason: string): void {
+  if (closedByServer) return; // the server told us why (e.g. lobby timeout): keep that message, never retry
   if (c === 4001 && joinArgs) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; } // taken over: never reclaim on retry/Reload
   const resumable = !!joinArgs && (joinArgs.kind === 'spectator' || !!joinArgs.token);
   const d = rc.onClosed(c, reason, resumable);
@@ -193,7 +194,6 @@ function renderWaiting(): void {
     const seats = el('div', 'seats');
     i.seats.forEach((s, k) => { const x = el('span', 'seat' + (s.filled ? ' on' : ''), SEAT_GLYPHS[k]); x.style.color = SEAT_COLORS[k]; seats.append(x); });
     o.append(seats);
-    if (i.seats.some((s) => !s.filled) && (hosting || (!spectator && i.host === seat))) { const b = el('button', '', 'AI'); b.onclick = () => net.send({ t: 'fillai' }); o.append(b); }
     const sp = el('a', 'small', 'spectate'); (sp as HTMLAnchorElement).href = `/?code=${i.code}&kind=spectator`; o.append(sp);
   });
 }
@@ -270,6 +270,12 @@ net.onmsg = (m: ServerMsg): void => {
     case 'err':
       if (!joined && joinArgs?.token && m.msg === 'Seat token expired' && !joinArgs.kind.startsWith('s')) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined }); break; }
       if (!joined) restoreLobby(m.msg); else if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
+    case 'closed':
+      closedByServer = true; terminal = true; cancelDisconnect(); cancelTimeout(); snd.stopLoops();
+      overlay((o) => {
+        o.append(el('div', '', m.msg));
+        const b = el('button', '', 'Back to menu'); b.onclick = () => location.assign('/'); o.append(b);
+      }); break;
     case 'pong': break;
   }
 };
@@ -315,7 +321,7 @@ function addChat(m: ChatMsg): void {
   chatLog.scrollTop = chatLog.scrollHeight;
 }
 function kindTag(k: ParticipantKind): HTMLElement | null {
-  const t = k === 'agent' ? 'agent' : k === 'auto' ? 'auto' : k === 'ai' ? 'AI' : '';
+  const t = k === 'agent' ? 'agent' : k === 'auto' ? 'auto' : '';
   return t ? el('span', 'tag', t) : null;
 }
 const chatInput = $<HTMLInputElement>('chat-input');

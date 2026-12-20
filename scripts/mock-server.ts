@@ -27,7 +27,7 @@ function mk(level: Level, budget: boolean, code = newCode()): Room {
   const r: Room = { code, level, budget, seats: [null, null, null], specs: new Set(), sim: null, events: [], round: 0, typing: [false, false, false], chat: [], logs: [], phase: 'lobby' };
   rooms.set(code, r); return r;
 }
-const info = (r: Room): LobbyInfo => ({ code: r.code, level: r.level, quick: false, phase: r.phase, host: 0, expiresAt: Date.now() + 9e5, fillAt: 0, chatBudget: r.budget, round: r.round, rounds: 3,
+const info = (r: Room): LobbyInfo => ({ code: r.code, level: r.level, quick: false, phase: r.phase, host: 0, expiresAt: Date.now() + 3e5, chatBudget: r.budget, round: r.round, rounds: 3,
   seats: r.seats.map((s) => (s ? { filled: true, name: s.name, kind: 'human' as const, connected: true } : { filled: false, name: '', kind: 'human' as const, connected: false })) });
 function say(r: Room, seat: number, text: string, system = false): void {
   const m: ChatMsg = { id: r.chat.length, tick: r.sim?.tick ?? 0, round: r.round, seat, name: r.seats[seat]?.name ?? '', kind: 'human', text, system };
@@ -100,7 +100,6 @@ wss.on('connection', (ws) => {
       all(room, { t: 'lobby', info: info(room) });
       if (room.seats.every(Boolean)) countdown(room);
     } else if (!room) return;
-    else if (m.t === 'fillai') { for (let i = 0; i < 3; i++) if (!room.seats[i]) room.seats[i] = { ws, name: 'AI' }; countdown(room); }
     else if (m.t === 'in' && room.sim && seat >= 0) room.events.push({ tick: room.sim.tick, seat, kind: m.k });
     else if (m.t === 'chat' && seat >= 0) say(room, seat, m.text.slice(0, 280));
     else if (m.t === 'typing' && seat >= 0) room.typing[seat] = m.on;

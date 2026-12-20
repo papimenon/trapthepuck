@@ -15,7 +15,7 @@ export const CELEBRATION_MS = 10_000;
 export const NAME_MAX = 16;
 export const INSTRUCTION = 'Work together.';
 
-export type ParticipantKind = 'human' | 'agent' | 'auto' | 'ai';
+export type ParticipantKind = 'human' | 'agent' | 'auto';
 export type Phase = 'lobby' | 'countdown' | 'playing' | 'between' | 'celebrating' | 'over';
 
 export interface SeatInfo { filled: boolean; name: string; kind: ParticipantKind; connected: boolean }
@@ -48,12 +48,11 @@ export type ClientMsg =
   | { t: 'in'; k: InputKind }
   | { t: 'chat'; text: string }
   | { t: 'typing'; on: boolean }
-  | { t: 'fillai' }
   | { t: 'ping'; c?: number };
 
 export interface LobbyInfo {
   code: string; level: Level; quick: boolean; phase: Phase; seats: SeatInfo[]; host: number;
-  expiresAt: number; fillAt: number; chatBudget: boolean; round: number; rounds: number;
+  expiresAt: number; chatBudget: boolean; round: number; rounds: number;
 }
 
 export type ServerMsg =
@@ -65,6 +64,7 @@ export type ServerMsg =
   | { t: 'chat'; m: ChatMsg; left?: number }
   | { t: 'roundend'; round: number; result: 'won' | 'timeout'; timeMs: number }
   | { t: 'matchend'; id: string; result: MatchResult; level: Level; code: string }
+  | { t: 'closed'; reason: 'lobby-timeout'; msg: string }
   | { t: 'err'; msg: string }
   | { t: 'pong'; c?: number };
 

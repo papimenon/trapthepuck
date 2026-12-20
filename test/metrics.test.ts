@@ -29,7 +29,7 @@ describe('coordination metrics', () => {
   it('derives discovery and participation from replayed inputs and marks backfilled teams mixed', () => {
     const r = record();
     r.rounds[0].events = [{ tick: 0, seat: 0, kind: 'Bd' }, { tick: 110, seat: 0, kind: 'Bu' }, { tick: 111, seat: 1, kind: 'A' }, { tick: 112, seat: 1, kind: 'Bd' }];
-    r.participants = [{ seat: 0, name: 'human', kind: 'human', round: 0, tick: 0 }, { seat: 0, name: 'AI', kind: 'ai', round: 1, tick: 100 }];
+    r.participants = [{ seat: 0, name: 'human', kind: 'human', round: 0, tick: 0 }, { seat: 0, name: 'agent', kind: 'agent', round: 1, tick: 100 }];
     const result = computeMetrics([r]), round = result.matches[0].rounds[0];
     expect(round.discovery.firstBSeconds[0]).toBe(0);
     expect(round.discovery.firstASeconds[1]).toBe(111 / 60);

@@ -1,19 +1,18 @@
 import { randomInt } from 'node:crypto';
 import type { MatchRecord } from '../shared/protocol';
 import type { Level } from '../sim';
-import type { BotFactory } from './bot';
 import { DEFAULT_ROUND_TICKS, Room } from './room';
 import type { MatchStore } from './store';
 
 export class Rooms {
   readonly rooms = new Map<string, Room>();
-  constructor(private store: MatchStore, private now = Date.now, private roundTicks = DEFAULT_ROUND_TICKS, private botFactory?: BotFactory, private onRecord?: (record: MatchRecord) => void) {}
+  constructor(private store: MatchStore, private now = Date.now, private roundTicks = DEFAULT_ROUND_TICKS, private onRecord?: (record: MatchRecord) => void) {}
 
   create(level: Level, chatBudget = false, quick = false): Room {
     if (this.rooms.size >= 1000) throw new Error('Room capacity reached');
     let code: string;
     do { code = Array.from({ length: 4 }, () => String.fromCharCode(65 + randomInt(26))).join(''); } while (this.rooms.has(code));
-    const room = new Room(code, { level, chatBudget, quick, roundTicks: this.roundTicks }, this.now, this.botFactory);
+    const room = new Room(code, { level, chatBudget, quick, roundTicks: this.roundTicks }, this.now);
     room.onFinish = (record) => { this.store.save(record); this.onRecord?.(record); };
     this.rooms.set(code, room);
     return room;

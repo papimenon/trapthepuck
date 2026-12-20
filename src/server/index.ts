@@ -5,7 +5,6 @@ import { pathToFileURL } from 'node:url';
 import { isIP, type AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { TICK_HZ, type Level } from '../sim';
-import type { BotFactory } from './bot';
 import { FeaturedStore } from './featured';
 import { exportCsv, exportMarkdown } from './exports';
 import { leaderboardOverview, type TeamKind } from './leaderboard';
@@ -19,7 +18,7 @@ class HttpError extends Error { constructor(readonly status: number, message: st
 export interface ServerOptions {
   dataDir?: string; staticDir?: string; publicDir?: string; publicOrigin?: string;
   trustProxy?: boolean; log?: (line: string) => void;
-  now?: () => number; autoTick?: boolean; roundTicks?: number; botFactory?: BotFactory;
+  now?: () => number; autoTick?: boolean; roundTicks?: number;
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -94,7 +93,7 @@ export async function createGameServer(options: ServerOptions = {}) {
   await store.load();
   const featured = new FeaturedStore(store.directory);
   await featured.load(store.records.values());
-  const rooms = new Rooms(store, now, options.roundTicks, options.botFactory, (record) => { featured.consider(record); });
+  const rooms = new Rooms(store, now, options.roundTicks, (record) => { featured.consider(record); });
   const staticDir = resolve(options.staticDir ?? 'dist/public'), publicDir = resolve(options.publicDir ?? 'public');
   const requests = new RateLimit(120, 60_000), creates = new RateLimit(20, 60_000), connections = new RateLimit(60, 60_000);
   // Reconnects (client adds ?resume=1) get their own, larger budget so flaky-network retries never fail as 'connection lost'.
@@ -197,7 +196,7 @@ export async function createGameServer(options: ServerOptions = {}) {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
   wss.on('connection', (ws: WebSocket) => {
-    let room: Room | undefined, seat = -1, isHost = false;
+    let room: Room | undefined, seat = -1;
     alive.add(ws);
     ws.on('pong', () => alive.add(ws));
     ws.on('error', () => {}); // close handles failed transports; do not log frame contents/tokens.
@@ -221,11 +220,7 @@ export async function createGameServer(options: ServerOptions = {}) {
         catch { send(ws, { t: 'err', msg: 'Room capacity reached' }); return; }
         if (!target) { send(ws, { t: 'err', msg: 'Match code expired or unknown' }); return; }
         const joined = target.join(ws, message);
-        if (joined) { room = target; seat = joined.seat; isHost = !!joined.host; }
-        return;
-      }
-      if (message.t === 'fillai' && room && isHost && seat < 0) {
-        if (room.phase !== 'lobby') send(ws, { t: 'err', msg: 'Lobby host required' }); else room.fillWithAi();
+        if (joined) { room = target; seat = joined.seat; }
         return;
       }
       if (!room || !room.owns(ws, seat)) { send(ws, { t: 'err', msg: 'Player seat required' }); return; }
@@ -233,10 +228,6 @@ export async function createGameServer(options: ServerOptions = {}) {
         case 'in': room.input(seat, message.k); break;
         case 'chat': room.chatFrom(seat, message.text); break;
         case 'typing': room.setTyping(seat, message.on); break;
-        case 'fillai':
-          if (room.host !== seat || room.phase !== 'lobby') send(ws, { t: 'err', msg: 'Lobby host required' });
-          else room.fillWithAi();
-          break;
       }
     });
   });

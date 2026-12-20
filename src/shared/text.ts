@@ -1,4 +1,4 @@
-/** Text mirror of the arena: used by the #arena-state element and by house-AI bots. */
+/** Text mirror of the arena: used by the #arena-state element. */
 import type { Snapshot } from '../sim';
 import { INSTRUCTION, SEAT_COLOR_NAMES, SEAT_PLACES } from './protocol';
 
