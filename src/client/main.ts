@@ -4,7 +4,7 @@ import { runTimeoutSequence } from './timeout';
 import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
-import { closeAction, exportApi, lobbyPage, parseBoot, replayPage } from './urls';
+import { exportApi, lobbyPage, parseBoot, replayPage } from './urls';
 import { Reconnector } from './reconnect';
 import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
@@ -128,7 +128,6 @@ function showDisconnect(reason: string, retrying: boolean): void {
   });
 }
 const rc = new Reconnector({ connect: () => reconnect() });
-net.onstale = (c, r) => { if (closeAction(c, r).act === 'stop' && !closedByServer) onClosed(c, r); };
 const OVERLAY_DELAY_MS = 1200;
 let disconnectTimer = 0, terminal = false, closedByServer = false;
 const cancelDisconnect = (): void => { clearTimeout(disconnectTimer); disconnectTimer = 0; };
@@ -137,7 +136,7 @@ function onClosed(c: number, reason: string): void {
   if (c === 4001 && joinArgs) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; } // taken over: never reclaim on retry/Reload
   const resumable = !!joinArgs && (joinArgs.kind === 'spectator' || !!joinArgs.token);
   const d = rc.onClosed(c, reason, resumable);
-  cancelDisconnect(); terminal = !d.retrying;
+  cancelDisconnect(); terminal = !d.retrying; if (terminal) rc.dispose();
   // Transient drops usually heal on the first retry: hold the ⚡ overlay back so they don't flash. Terminal closes show at once.
   if (d.retrying) disconnectTimer = window.setTimeout(() => { disconnectTimer = 0; showDisconnect(d.reason, true); }, OVERLAY_DELAY_MS);
   else showDisconnect(d.reason, false);
@@ -151,6 +150,8 @@ function checkLive(): void {
   if (quickPending) return;
   if (!joinArgs || terminal || !net.ws || rc.pending) return; // a retry is already scheduled; no ws: back at the lobby, nothing to resume
   // Watchdog reconnects go through the same counted policy as real closes, so MAX_RETRIES applies and terminal states stay terminal.
+  // A CLOSING socket is about to report its real close code (maybe terminal): wait for it rather than guess.
+  if (net.ws.readyState === 2) return;
   if (net.ws.readyState === 0) { if (Date.now() - net.lastMsgAt > CONNECT_MS) onClosed(1006, 'Connection lost'); return; } // CONNECTING stuck too long
   if (net.ws.readyState !== 1 || Date.now() - net.lastMsgAt > STALE_MS) onClosed(1006, 'Connection lost');
 }
@@ -273,7 +274,7 @@ net.onmsg = (m: ServerMsg): void => {
       if (!joined && joinArgs?.token && m.msg === 'Seat token expired' && !joinArgs.kind.startsWith('s')) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined }); break; }
       if (!joined) restoreLobby(m.msg); else if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
     case 'closed':
-      closedByServer = true; terminal = true; cancelDisconnect(); cancelTimeout(); snd.stopLoops();
+      closedByServer = true; terminal = true; rc.dispose(); cancelDisconnect(); cancelTimeout(); snd.stopLoops();
       overlay((o) => {
         o.append(el('div', '', m.msg));
         const b = el('button', '', 'Back to menu'); b.onclick = () => location.assign('/'); o.append(b);

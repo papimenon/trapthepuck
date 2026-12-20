@@ -33,6 +33,8 @@ export class Reconnector {
   private get max(): number { return this.d.max ?? MAX_RETRIES; }
   /** The server accepted the join: start the healthy-period clock (does not reset attempts yet). */
   onJoined(): void {
+    // A successful join supersedes any retry still waiting to fire (it would close this healthy socket).
+    this.clearT(this.retryTimer); this.pending = false;
     this.clearT(this.healthyTimer);
     this.healthyTimer = this.setT(() => { this.attempts = 0; }, this.d.healthyMs ?? HEALTHY_MS);
   }

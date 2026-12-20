@@ -99,13 +99,13 @@ export class Room {
     const now = this.now();
     if (this.finished && !this.record) { send(ws, { t: 'err', msg: 'Match closed' }); return null; }
     if (o.kind !== 'spectator' && o.token) {
+      // Flush an expired pending 'left' first (it may free the seat in the lobby), then resolve the seat, so the
+      // decision below sees the true announced state. A rejoin inside the grace period is invisible: neither 'left' nor 'back'.
+      this.flushLeft(now);
       const i = this.seats.findIndex((p) => !!p && p.token === o.token);
       if (i < 0) { send(ws, { t: 'err', msg: 'Seat token expired' }); return null; }
       const p = this.seats[i]!;
       const previous = p.ws;
-      // A rejoin inside the grace period is invisible: the 'left' was never announced, so neither is 'back'.
-      // Flush an expired pending 'left' first so the decision below sees the true announced state.
-      this.flushLeft(now);
       // Silent if the old socket was never seen to leave (replacement beat its close event) or its 'left' is still pending.
       const silent = !!previous || p.leftAt !== null;
       p.ws = ws; p.emptySince = null; p.leftAt = null;
@@ -200,6 +200,14 @@ export class Room {
     this.phase = 'countdown'; this.countN = 3; this.phaseAt = now;
     this.bcast({ t: 'countdown', n: 3 }); this.pushLobby();
   }
+  /** Someone left during the countdown: never start short-handed. Free the vacated seats and go back to the lobby. */
+  private abortCountdown(): void {
+    this.seats.forEach((p, i) => { if (p && p.ws?.readyState !== 1) this.seats[i] = null; });
+    this.host = this.seats.findIndex((p) => !!p?.ws);
+    this.phase = 'lobby'; this.countN = 0;
+    this.sys('A player left: waiting for three players');
+    this.pushLobby();
+  }
   private startRound(now: number): void {
     this.round++;
     this.sim = createSim({ seed: roundSeed(this.matchSeed, this.round), level: this.opts.level, roundTicks: this.opts.roundTicks });
@@ -284,8 +292,9 @@ export class Room {
     }
     if (this.phase === 'countdown') {
       const left = Math.ceil((COUNTDOWN_MS - (now - this.phaseAt)) / 1000);
-      if (left <= 0) this.startRound(now);
-      else if (left !== this.countN) { this.countN = left; this.bcast({ t: 'countdown', n: left }); }
+      if (left <= 0) {
+        if (this.humans() === 3) this.startRound(now); else this.abortCountdown();
+      } else if (left !== this.countN) { this.countN = left; this.bcast({ t: 'countdown', n: left }); }
       return true;
     }
     if (this.phase === 'celebrating') { if (now - this.phaseAt >= CELEBRATION_MS) this.finish(true, this.winTimeMs); return true; }

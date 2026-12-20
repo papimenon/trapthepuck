@@ -434,6 +434,30 @@ describe('lobby timeout (no house AI)', () => {
     room.update(Date.now()); expect(room.phase).toBe('countdown');
   });
 
+  it('rejects (rather than crashes on) a token reconnect that lands exactly when the lobby seat is released', () => {
+    const room = makeRoom(), [a, b] = [peer(), peer()], c = peer();
+    room.join(a.ws, {}); room.join(b.ws, {}); room.join(c.ws, {}); const token = room.seats[2]!.token;
+    room.leave(c.ws);
+    vi.setSystemTime(Date.now() + LEFT_GRACE_MS + 1); // no update() tick: the release is still pending
+    const again = peer();
+    expect(() => room.join(again.ws, { token })).not.toThrow();
+    expect(room.join(peer().ws, { token })).toBeNull();
+    expect(again.messages.at(-1)).toEqual({ t: 'err', msg: 'Seat token expired' });
+  });
+
+  it('never starts a round with fewer than three connected players: a departure mid-countdown returns to the lobby', () => {
+    const room = makeRoom(), peers = [peer(), peer(), peer()];
+    peers.forEach((p) => room.join(p.ws, {}));
+    room.update(Date.now()); expect(room.phase).toBe('countdown');
+    advance(room, 1000); room.leave(peers[2].ws);
+    advance(room, 2100);
+    expect(room.phase).toBe('lobby'); expect(room.round).toBe(0); expect(room.sim).toBeNull();
+    expect(room.seats[2]).toBeNull(); expect(room.filled()).toBe(2);
+    const late = peer(); expect(room.join(late.ws, {})?.seat).toBe(2); // a replacement can take the freed seat
+    room.update(Date.now()); expect(room.phase).toBe('countdown');
+    advance(room, 3000); expect(room.phase).toBe('playing'); expect(room.humans()).toBe(3);
+  });
+
   it('reserves a leaver seat for them and never backfills it', () => {
     const room = makeRoom(), peers = start(room), token = room.seats[0]!.token;
     room.leave(peers[0].ws); expect(room.host).toBe(1);

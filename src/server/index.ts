@@ -210,6 +210,9 @@ export async function createGameServer(options: ServerOptions = {}) {
       let decoded: unknown;
       try { if (binary) throw new Error(); decoded = JSON.parse(data.toString()); }
       catch { send(ws, { t: 'err', msg: 'Invalid JSON text message' }); return; }
+      try { handle(decoded); } catch (e) { log(`ws handler error room=${room?.code ?? '-'}: ${e instanceof Error ? e.name : 'error'}`); send(ws, { t: 'err', msg: 'Server error' }); }
+    });
+    const handle = (decoded: unknown): void => {
       const message = clientMessage(decoded);
       if (!message) { send(ws, { t: 'err', msg: 'Invalid message' }); return; }
       if (message.t === 'ping') { send(ws, { t: 'pong', c: message.c }); return; }
@@ -229,7 +232,7 @@ export async function createGameServer(options: ServerOptions = {}) {
         case 'chat': room.chatFrom(seat, message.text); break;
         case 'typing': room.setTyping(seat, message.on); break;
       }
-    });
+    };
   });
   const timer = options.autoTick === false ? undefined : setInterval(() => rooms.update(now()), 1000 / TICK_HZ);
   const heartbeat = setInterval(() => {

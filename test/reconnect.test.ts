@@ -12,6 +12,13 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('Reconnector', () => {
+  it('a successful join cancels a still-pending retry so it cannot close the healthy socket', () => {
+    const { rc, sockets } = harness();
+    rc.onClosed(1006, '', true); expect(rc.pending).toBe(true);
+    rc.onJoined(); expect(rc.pending).toBe(false);
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(0);
+  });
   it('counts watchdog-style 1006 closes against the cap, flags a scheduled retry, and never retries terminal codes', () => {
     const { rc, sockets } = harness();
     for (let i = 0; i < 8; i++) { expect(rc.onClosed(1006, '', true).retrying).toBe(true); expect(rc.pending).toBe(true); vi.runOnlyPendingTimers(); expect(rc.pending).toBe(false); }
