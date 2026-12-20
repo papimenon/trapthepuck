@@ -34,7 +34,7 @@ driver: Player2 (B disabled for Player1, Player3)
 buttons: Player1 none | Player2 B held | Player3 A 0.4 s ago
 strain: Player2 blocked by Player1, Player3
 ```
-Serve `/agents/` and `/agents.md` describing the interface only, never the rules. There is no house AI: only joined players (human or remote agents) occupy seats.
+Serve `/agents/` and `/agents.md` describing the interface only, never the rules. Only joined players (human or remote agents) occupy seats.
 
 ## Architecture
 TypeScript. Shared sim module (fixed 60Hz, seeded RNG, pure, no DOM/Node deps) used by server, browser client and tests. Node server, in-memory rooms, one WebSocket per player: inputs as events (A tap, B down, B up) stamped with tick; snapshots 20Hz; client draws others 100ms behind interpolated; own pads respond instantly. Input cap 20 events/s/player. Canvas 2D client, plain TS, pointer events. Input logs + seed stored (file/SQLite ok for v1) so replay re-simulates identically; replay viewer with scrubber. Metrics (discovery times, strain/min, participation Gini, path efficiency, words/round, make-up split) computed from logs in an analytics script.

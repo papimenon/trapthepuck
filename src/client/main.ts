@@ -4,7 +4,7 @@ import { runTimeoutSequence } from './timeout';
 import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
-import { exportApi, lobbyPage, parseBoot, replayPage } from './urls';
+import { closeAction, exportApi, lobbyPage, parseBoot, replayPage } from './urls';
 import { Reconnector } from './reconnect';
 import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
@@ -128,6 +128,7 @@ function showDisconnect(reason: string, retrying: boolean): void {
   });
 }
 const rc = new Reconnector({ connect: () => reconnect() });
+net.onstale = (c, r) => { if (closeAction(c, r).act === 'stop' && !closedByServer) onClosed(c, r); };
 const OVERLAY_DELAY_MS = 1200;
 let disconnectTimer = 0, terminal = false, closedByServer = false;
 const cancelDisconnect = (): void => { clearTimeout(disconnectTimer); disconnectTimer = 0; };
@@ -148,15 +149,16 @@ function checkLive(): void {
   // A quick-match has no room to resume, so a connect stuck past the timeout fails back to the lobby instead of re-joining anything.
   if (quickPending && !joined && net.ws?.readyState === 0 && Date.now() - net.lastMsgAt > CONNECT_MS) { restoreLobby('connection failed'); return; }
   if (quickPending) return;
-  if (!joinArgs || terminal || !net.ws) return; // no ws: back at the lobby, nothing to resume
-  if (net.ws.readyState === 0) { if (Date.now() - net.lastMsgAt > CONNECT_MS) rc.retryNow(); return; } // CONNECTING stuck too long
-  if (net.ws.readyState !== 1 || Date.now() - net.lastMsgAt > STALE_MS) rc.retryNow();
+  if (!joinArgs || terminal || !net.ws || rc.pending) return; // a retry is already scheduled; no ws: back at the lobby, nothing to resume
+  // Watchdog reconnects go through the same counted policy as real closes, so MAX_RETRIES applies and terminal states stay terminal.
+  if (net.ws.readyState === 0) { if (Date.now() - net.lastMsgAt > CONNECT_MS) onClosed(1006, 'Connection lost'); return; } // CONNECTING stuck too long
+  if (net.ws.readyState !== 1 || Date.now() - net.lastMsgAt > STALE_MS) onClosed(1006, 'Connection lost');
 }
 window.setInterval(() => { checkLive(); if (!terminal && net.ws?.readyState === 1 && joined) net.send({ t: 'ping', c: Date.now() }); }, PING_MS);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkLive(); });
 window.addEventListener('online', checkLive);
 function reconnect(): void {
-  if (!joinArgs) return;
+  if (!joinArgs || closedByServer) return;
   // Resume with the token the server issued, not the one we first joined with.
   const st = store();
   const token = (st && loadToken(st, joinArgs.code)) || joinArgs.token;

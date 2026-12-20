@@ -21,6 +21,8 @@ export type CloseDecision = { retrying: boolean; reason: string; gaveUp: boolean
  */
 export class Reconnector {
   attempts = 0;
+  /** A retry is scheduled but has not fired yet. */
+  pending = false;
   private retryTimer: unknown; private healthyTimer: unknown;
   private readonly setT: (fn: () => void, ms: number) => unknown;
   private readonly clearT: (h: unknown) => void;
@@ -35,17 +37,18 @@ export class Reconnector {
     this.healthyTimer = this.setT(() => { this.attempts = 0; }, this.d.healthyMs ?? HEALTHY_MS);
   }
   onClosed(code: number, reason: string, resumable: boolean): CloseDecision {
-    this.clearT(this.healthyTimer); this.clearT(this.retryTimer);
+    this.clearT(this.healthyTimer); this.clearT(this.retryTimer); this.pending = false;
     const a = closeAction(code, reason);
     if (a.act === 'reconnect' && resumable && this.attempts < this.max) {
       const delay = retryDelay(this.attempts++);
-      this.retryTimer = this.setT(() => this.d.connect(), delay);
+      this.pending = true;
+      this.retryTimer = this.setT(() => { this.pending = false; this.d.connect(); }, delay);
       return { retrying: true, reason: a.reason, gaveUp: false };
     }
     const gaveUp = a.act === 'reconnect' && resumable;
     return { retrying: false, reason: a.reason + (gaveUp ? ' (gave up reconnecting)' : ''), gaveUp };
   }
   /** Manual "Retry now". */
-  retryNow(): void { this.clearT(this.retryTimer); this.clearT(this.healthyTimer); this.d.connect(); }
-  dispose(): void { this.clearT(this.retryTimer); this.clearT(this.healthyTimer); }
+  retryNow(): void { this.pending = false; this.clearT(this.retryTimer); this.clearT(this.healthyTimer); this.d.connect(); }
+  dispose(): void { this.pending = false; this.clearT(this.retryTimer); this.clearT(this.healthyTimer); }
 }

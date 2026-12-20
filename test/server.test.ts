@@ -110,7 +110,7 @@ describe('HTTP and WebSocket integration', () => {
     expect(spectator.messages.find((m) => m.t === 'joined')?.spectator).toBe(true);
   });
 
-  it('removes an abandoned quick lobby, closes spectators and never persists a match', async () => {
+  it('keeps an abandoned quick lobby until the 5-minute timeout, then notifies and closes spectators and never persists a match', async () => {
     const host = await client(), spectator = await client();
     await host.send({ t: 'quick', level: 'easy' });
     const { code } = host.messages.find((m) => m.t === 'joined')!;
@@ -118,8 +118,11 @@ describe('HTTP and WebSocket integration', () => {
     await spectator.send({ t: 'join', code, kind: 'spectator' });
     const serverPeer = room.seats[0]!.ws!;
     const disconnected = once(serverPeer, 'close'); host.ws.close(); await disconnected;
-    const closed = once(spectator.ws, 'close'); now += 30_000; app.rooms.update(now);
+    now += 30_000; app.rooms.update(now);
+    expect(app.rooms.get(code)).toBe(room); // abandonment does not close a lobby early
+    const closed = once(spectator.ws, 'close'); now = room.expiresAt; app.rooms.update(now);
     expect((await closed)[0]).toBe(1000);
+    expect(spectator.messages.some((m) => m.t === 'closed')).toBe(true);
     expect(app.rooms.get(code)).toBeUndefined(); expect(room.round).toBe(0);
     expect(app.store.records.size).toBe(0);
   });

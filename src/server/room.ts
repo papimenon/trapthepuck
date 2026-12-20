@@ -27,7 +27,7 @@ export interface RoomOpts { level: Level; quick: boolean; chatBudget: boolean; r
 interface Player {
   name: string; kind: ParticipantKind; ws: WebSocket | null; token: string;
   emptySince: number | null; leftAt: number | null; lastChat: number; roundChats: number; inputWin: number[];
-  typingUntil: number; bHeld: boolean; pending: { at: number; kind: InputKind }[];
+  typingUntil: number; bHeld: boolean;
 }
 interface Spectator { ws: WebSocket }
 
@@ -89,7 +89,7 @@ export class Room {
   pushLobby(): void { this.bcast({ t: 'lobby', info: this.info() }); }
   private player(name: string, kind: ParticipantKind, ws: WebSocket | null): Player {
     return { name, kind, ws, token: randomBytes(24).toString('hex'), emptySince: null, leftAt: null,
-      lastChat: -Infinity, roundChats: 0, inputWin: [], typingUntil: 0, bHeld: false, pending: [] };
+      lastChat: -Infinity, roundChats: 0, inputWin: [], typingUntil: 0, bHeld: false };
   }
   private remember(seat: number): void {
     const p = this.seats[seat]!;
@@ -149,7 +149,7 @@ export class Room {
     const i = this.seats.findIndex((p) => p?.ws === ws);
     if (i < 0) return;
     const p = this.seats[i]!;
-    p.ws = null; p.emptySince = this.now(); p.leftAt = p.emptySince; p.typingUntil = 0; p.pending = []; p.bHeld = false;
+    p.ws = null; p.emptySince = this.now(); p.leftAt = p.emptySince; p.typingUntil = 0; p.bHeld = false;
     // This server-generated release is logged even when the player exhausted the input cap.
     if (this.phase === 'playing') this.queue.push({ tick: 0, seat: i, kind: 'Bu' });
     if (this.host === i) this.host = this.seats.findIndex((p) => !!p?.ws);
@@ -161,6 +161,8 @@ export class Room {
       if (!p || p.leftAt === null || p.ws || (!force && now - p.leftAt < LEFT_GRACE_MS)) return;
       p.leftAt = null;
       if (this.phase !== 'over') { this.sys(`Player${i + 1} left`); changed = true; }
+      // Before the game starts a leaver's seat is freed so someone else can take it and the lobby can still fill.
+      if (this.phase === 'lobby') { this.seats[i] = null; if (this.host === i || this.host < 0) this.host = this.seats.findIndex((q) => !!q?.ws); }
     });
     if (changed) this.pushLobby();
   }
@@ -202,7 +204,7 @@ export class Room {
     this.round++;
     this.sim = createSim({ seed: roundSeed(this.matchSeed, this.round), level: this.opts.level, roundTicks: this.opts.roundTicks });
     this.events = []; this.queue = []; this.phase = 'playing'; this.simClock = now; this.lastSnapAt = now;
-    for (const p of this.seats) if (p) { p.roundChats = 0; p.pending = []; p.inputWin = []; p.typingUntil = 0; p.bHeld = false; }
+    for (const p of this.seats) if (p) { p.roundChats = 0; p.inputWin = []; p.typingUntil = 0; p.bHeld = false; }
     this.sys(`Round ${this.round}`);
     this.bcast({ t: 'round', round: this.round, rounds: ROUNDS, level: this.opts.level, roundTicks: this.sim.roundTicks });
     this.pushLobby();
@@ -261,7 +263,8 @@ export class Room {
     if (this.lobbyClosed) return false;
     this.flushLeft(now);
     // A won match keeps its room through the celebration deadline (then update() records the win once).
-    if (this.phase !== 'celebrating' && !this.humans() && (this.hadConnectedPlayer || this.phase !== 'lobby')) {
+    // A lobby is never abandoned early: it lives its full LOBBY_TIMEOUT_MS and then announces `closed`.
+    if (this.phase !== 'celebrating' && this.phase !== 'lobby' && !this.humans()) {
       // Grace is measured from the most recent disconnect (a still-closing socket counts as disconnected from first sight),
       // so a long-idle tick removes the room at once.
       let lastLeft = -Infinity;
@@ -273,9 +276,10 @@ export class Room {
       if (now - lastLeft >= EMPTY_GRACE_MS) { this.abort(); return false; }
     }
     if (this.phase === 'over') return now - this.phaseAt < LOBBY_TTL && (this.specs.size > 0 || this.seats.some((p) => !!p?.ws));
-    if (this.phase === 'lobby' && now >= this.expiresAt) { this.closeLobby(); return false; }
     if (this.phase === 'lobby') {
-      if (this.filled() === 3 && this.humans()) this.startCountdown(now);
+      // Start check first: a lobby that filled before the deadline must never be closed by it.
+      if (this.humans() === 3) { this.startCountdown(now); return true; }
+      if (now >= this.expiresAt) { this.closeLobby(); return false; }
       return true;
     }
     if (this.phase === 'countdown') {
@@ -290,10 +294,6 @@ export class Room {
     for (let i = 0; i < 3; i++) {
       const p = this.seats[i];
       if (!p) continue;
-      p.pending = p.pending.filter((q) => {
-        if (q.at > now || !this.input(i, q.kind)) return true;
-        return false;
-      });
     }
     const step = 1000 / TICK_HZ;
     let steps = 0;
