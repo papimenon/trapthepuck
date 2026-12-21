@@ -55,6 +55,8 @@ export interface SimState {
   lastA: number[];
   lastB: number[];
   working: boolean[];
+  /** Per-seat monotonic count of refused move attempts (length clamp or geometry undo). Not `strain`. */
+  blockedAttempts: number[];
   capture: number;
   jumpAt: number;
   jumpTicks: number; // standard: ticks between relocations (per round, so old records replay exactly)
@@ -75,6 +77,8 @@ export interface Snapshot {
   capture: number; clockMs: number; jumpInMs: number;
   /** Monotonic counters: a change since the previous snapshot means a relocation / wall bounce just happened. */
   jumps: number; bounces: number;
+  /** Per-seat monotonic counter of refused move attempts; a rise means a move was just refused (clamp or geometry). */
+  blockedAttempts: number[];
 }
 
 export function canDrive(s: SimState, seat: number): boolean {
@@ -107,7 +111,7 @@ export function createSim(opts: { seed: number; level: Level; roundTicks?: numbe
     trap, puck: { x: 0, y: 0 },
     links: CORNERS.map((c) => ({ mode: 'rope' as LinkMode, L: dist(trap, c) + START_SLACK, strainUntil: -1, blockers: [] })),
     bHeld: [false, false, false], bSince: [-1, -1, -1], driver: -1, lastDrove: [-1, -1, -1],
-    lastA: [-1, -1, -1], lastB: [-1, -1, -1], working: [false, false, false],
+    lastA: [-1, -1, -1], lastB: [-1, -1, -1], working: [false, false, false], blockedAttempts: [0, 0, 0],
     capture: 0, jumpTicks, jumpAt: opts.level === 'standard' ? jumpTicks : -1, pv: { x: 0, y: 0 }, jumps: 0, bounces: 0, status: 'playing', endTick: -1,
   };
   s.puck = samplePuck(s);
@@ -214,6 +218,7 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
     const lo = Math.min(MIN_L, l.L), hi = Math.max(MAX_L, l.L);
     const nl = Math.min(hi, Math.max(lo, l.L + (l.mode === 'rope' ? -amt : amt)));
     delta[i] = nl - l.L;
+    if (delta[i] === 0) s.blockedAttempts[i]++; // length clamp refused the move (taps included)
     if (delta[i] !== 0) { l.L = nl; s.working[i] = true; }
   }
 
@@ -229,6 +234,7 @@ export function stepSim(s: SimState, events: readonly InputEvent[]): void {
         const blockers = [0, 1, 2].filter((j) => j !== i && active[j]);
         s.links[i].L = prevL[i];
         s.working[i] = false;
+        s.blockedAttempts[i]++; // geometry refused it
         s.links[i].strainUntil = tick + STRAIN_TICKS;
         s.links[i].blockers = blockers;
         delta[i] = 0;
@@ -300,7 +306,7 @@ export function snapshot(s: SimState): Snapshot {
     capture: s.capture / TICK_HZ,
     clockMs: Math.max(0, Math.round(((s.roundTicks - s.tick) * 1000) / TICK_HZ)),
     jumpInMs: s.level === 'standard' && s.jumpAt >= 0 ? Math.max(0, Math.round(((s.jumpAt - s.tick) * 1000) / TICK_HZ)) : -1,
-    jumps: s.jumps, bounces: s.bounces,
+    jumps: s.jumps, bounces: s.bounces, blockedAttempts: s.blockedAttempts.slice(),
   };
 }
 

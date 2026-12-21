@@ -240,46 +240,70 @@ describe('blocked sound gate', () => {
   });
 });
 
-import { isBlocked } from '../src/client/blocked';
-import { MIN_L, MAX_L, type InputEvent } from '../src/sim/sim';
-const bd = (s: { tick: number }, seat: number): InputEvent => ({ tick: s.tick, seat, kind: 'Bd' });
-describe('blocked detection from real sim snapshots', () => {
-  const press = (L: number, mode: 'rope' | 'bar', ticks: number) => {
-    const s = createSim({ seed: 7, level: 'standard' });
-    s.links[0].mode = mode; s.links[0].L = L;
-    const frames: boolean[] = [];
-    stepSim(s, [bd(s, 0)]);
-    frames.push(isBlocked(snapshot(s), 0));
-    for (let i = 1; i < ticks; i++) { stepSim(s, []); frames.push(isBlocked(snapshot(s), 0)); }
-    return { s, frames };
+import { CORNERS } from '../src/sim/geometry';
+import { blockedAttemptDelta } from '../src/client/blocked';
+import { MIN_L, MAX_L, TAP_TICKS, type InputEvent, type SimState } from '../src/sim/sim';
+describe('blocked attempts from real sim runs', () => {
+  const ev = (s: SimState, seat: number, kind: 'Bd' | 'Bu'): InputEvent => ({ tick: s.tick, seat, kind });
+  const mk = (L: number | null, mode: 'rope' | 'bar') => { const s = createSim({ seed: 7, level: 'standard' }); if (L !== null) s.links[0].L = L; s.links[0].mode = mode; return s; };
+  const run = (s: SimState, n: number) => { for (let i = 0; i < n; i++) stepSim(s, []); };
+  /** Sound plays for seat 0, sampling snapshots every 3 ticks (20 Hz) like the server does. */
+  const sounds = (script: (step: (evs: InputEvent[]) => void) => void, s: SimState, seat = 0): number => {
+    const g = new BlockedGate(350); let prev = snapshot(s), n = 0, t = 0;
+    const step = (evs: InputEvent[]): void => {
+      stepSim(s, evs); t++;
+      if (t % 3 === 0) { const cur = snapshot(s); if (blockedAttemptDelta(prev.blockedAttempts[seat], cur.blockedAttempts[seat]) > 0 && g.hit(true, t * (1000 / 60))) n++; prev = cur; }
+    };
+    script(step); return n;
   };
-  it('rope at MIN_L (cannot shorten) is blocked even though the sim sets no strain', () => {
-    const { s, frames } = press(MIN_L, 'rope', 30);
+
+  it('held rope at MIN_L: counter rises, strain stays false, throttled to 1 per interval', () => {
+    const s = mk(MIN_L, 'rope');
+    const n = sounds((step) => { step([ev(s, 0, 'Bd')]); for (let i = 0; i < 59; i++) step([]); }, s);
     expect(snapshot(s).links[0].strain).toBe(false);
-    expect(s.links[0].L).toBe(MIN_L);
-    expect(frames.every(Boolean)).toBe(true);
+    expect(snapshot(s).blockedAttempts[0]).toBeGreaterThan(40);
+    expect(n).toBe(3); // ~0, 350, 700 ms
   });
-  it('bar at MAX_L (cannot push) is blocked', () => {
-    const { s, frames } = press(MAX_L, 'bar', 30);
-    expect(snapshot(s).links[0].strain).toBe(false);
-    expect(frames.every(Boolean)).toBe(true);
+  it('held bar at MAX_L is blocked', () => {
+    const s = mk(MAX_L, 'bar');
+    expect(sounds((step) => { step([ev(s, 0, 'Bd')]); for (let i = 0; i < 29; i++) step([]); }, s)).toBeGreaterThanOrEqual(1);
   });
-  it('a link with room to move is not blocked, nor is a rope at MAX_L / bar at MIN_L', () => {
-    expect(press(MIN_L + 100, 'rope', 3).frames.some(Boolean)).toBe(false);
-    expect(press(MAX_L, 'rope', 3).frames.some(Boolean)).toBe(false);
-    expect(press(MIN_L, 'bar', 3).frames.some(Boolean)).toBe(false);
+  it('a quick tap at a clamp (press + release inside one 50 ms snapshot) still sounds', () => {
+    for (const [L, mode] of [[MIN_L, 'rope'], [MAX_L, 'bar']] as const) {
+      const s = mk(L, mode);
+      expect(sounds((step) => { step([ev(s, 0, 'Bd')]); step([ev(s, 0, 'Bu')]); step([]); }, s)).toBe(1);
+      expect(s.links[0].L).toBe(L);
+    }
   });
-  it('idle at a limit (no input) and other seats are not blocked', () => {
+  it('no replay after release or handoff', () => {
+    const s = mk(MIN_L, 'rope');
+    let after = 0;
+    sounds((step) => {
+      step([ev(s, 0, 'Bd')]); for (let i = 0; i < 30; i++) step([]);
+      step([ev(s, 0, 'Bu')]); for (let i = 0; i < 3; i++) step([]);
+      const c0 = s.blockedAttempts[0];
+      step([ev(s, 1, 'Bd')]); for (let i = 0; i < 40; i++) step([]); // seat 1 drives; seat 0 idle, strain-free
+      after = s.blockedAttempts[0] - c0;
+    }, s);
+    expect(after).toBe(0);
+  });
+  it('geometry-blocked moves (strain) also count, and only for the refused seat', () => {
     const s = createSim({ seed: 7, level: 'standard' });
-    s.links[0].L = MIN_L; stepSim(s, []);
-    expect(isBlocked(snapshot(s), 0)).toBe(false);
-    stepSim(s, [bd(s, 0)]);
-    expect(isBlocked(snapshot(s), 1)).toBe(false);
+    s.trap = { x: 0, y: 0 }; for (let i = 0; i < 3; i++) { s.links[i].mode = 'rope'; s.links[i].L = Math.hypot(s.trap.x - CORNERS[i].x, s.trap.y - CORNERS[i].y); }
+    stepSim(s, [ev(s, 0, 'Bd')]); run(s, TAP_TICKS + 3);
+    expect(snapshot(s).links[0].strain).toBe(true);
+    expect(s.blockedAttempts[0]).toBeGreaterThan(0);
+    expect(s.blockedAttempts[1]).toBe(0);
   });
-  it('throttles to one sound per interval while the limit is held', () => {
-    const { frames } = press(MIN_L, 'rope', 60); // 1 s at 60 Hz
-    const g = new BlockedGate(350);
-    const plays = frames.filter((b, i) => g.hit(b, i * (1000 / 60))).length;
-    expect(plays).toBe(3); // t=0, ~350, ~700
+  it('no false positives: moving freely, rope at MAX_L, bar at MIN_L, idle at a limit', () => {
+    for (const [L, mode] of [[null, 'rope'], [MAX_L, 'rope'], [MIN_L, 'bar']] as const) { // null = default start length (20u of slack)
+      const s = mk(L, mode);
+      expect(sounds((step) => { step([ev(s, 0, 'Bd')]); for (let i = 0; i < TAP_TICKS + 6; i++) step([]); step([ev(s, 0, 'Bu')]); run(s, 3); }, s)).toBe(0);
+    }
+    const s = mk(MIN_L, 'rope'); run(s, 30);
+    expect(s.blockedAttempts[0]).toBe(0);
+  });
+  it('delta ignores missing or reset counters', () => {
+    expect(blockedAttemptDelta(undefined, 3)).toBe(0); expect(blockedAttemptDelta(5, 0)).toBe(0); expect(blockedAttemptDelta(2, 3)).toBe(1);
   });
 });

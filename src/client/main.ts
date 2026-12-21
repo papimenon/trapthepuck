@@ -9,7 +9,7 @@ import { Reconnector } from './reconnect';
 import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
 import * as snd from './audio';
-import { BlockedGate, isBlocked } from './blocked';
+import { BlockedGate, blockedAttemptDelta } from './blocked';
 import { createCelebration } from './confetti';
 import { bounceDelta, playBounces } from './bounce';
 
@@ -297,7 +297,7 @@ function onSnap(s: Snapshot, ty: boolean[]): void {
     }
     for (let i = 0; i < 3; i++) {
       if (s.ageA[i] >= 0 && (prev.ageA[i] < 0 || s.ageA[i] < prev.ageA[i])) { fx.flashA[i] = now - s.ageA[i]; if (i !== seat) snd.sClick(); }
-      if (i === seat && blockedGate.hit(isBlocked(s, i), now)) snd.sBlocked();
+      if (i === seat && blockedAttemptDelta(prev.blockedAttempts?.[i], s.blockedAttempts?.[i]) > 0 && blockedGate.hit(true, now)) snd.sBlocked();
     }
   }
   const w = s.links[seat]?.working;
@@ -422,7 +422,7 @@ function frame(now: number): void {
 function emptyView(): Snapshot {
   // pre-game: bare triangle with idle links so the arena is not empty
   const d = (i: number): number => Math.hypot(CORNERS[i].x, CORNERS[i].y);
-  return { tick: 0, status: 'playing', trap: { x: 0, y: 0 }, puck: { x: 9999, y: 9999 }, driver: -1, held: [false, false, false], ageA: [-1, -1, -1], ageB: [-1, -1, -1], capture: 0, clockMs: 0, jumpInMs: -1, jumps: 0, bounces: 0,
+  return { tick: 0, status: 'playing', trap: { x: 0, y: 0 }, puck: { x: 9999, y: 9999 }, driver: -1, held: [false, false, false], ageA: [-1, -1, -1], ageB: [-1, -1, -1], capture: 0, clockMs: 0, jumpInMs: -1, jumps: 0, bounces: 0, blockedAttempts: [0, 0, 0],
     links: [0, 1, 2].map((i) => ({ mode: 'rope' as const, L: d(i) + 20, dist: d(i), slack: 20, contact: false, strain: false, blockers: [], working: false })) };
 }
 requestAnimationFrame(frame);
