@@ -9,7 +9,7 @@ import { Reconnector } from './reconnect';
 import { claimTab, clearToken, loadToken, purgeTokens, releaseTab, revalidateTab, saveToken } from './tabs';
 import { DrawView, drawArena, interpSnap, newFx, resizeCanvas } from './render';
 import * as snd from './audio';
-import { BlockedGate } from './blocked';
+import { BlockedGate, isBlocked } from './blocked';
 import { createCelebration } from './confetti';
 import { bounceDelta, playBounces } from './bounce';
 
@@ -297,7 +297,7 @@ function onSnap(s: Snapshot, ty: boolean[]): void {
     }
     for (let i = 0; i < 3; i++) {
       if (s.ageA[i] >= 0 && (prev.ageA[i] < 0 || s.ageA[i] < prev.ageA[i])) { fx.flashA[i] = now - s.ageA[i]; if (i !== seat) snd.sClick(); }
-      if (i === seat && blockedGate.hit(s.links[i].strain, now)) snd.sBlocked();
+      if (i === seat && blockedGate.hit(isBlocked(s, i), now)) snd.sBlocked();
     }
   }
   const w = s.links[seat]?.working;

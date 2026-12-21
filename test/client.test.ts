@@ -239,3 +239,47 @@ describe('blocked sound gate', () => {
     expect(g.hit(true, 900)).toBe(true);
   });
 });
+
+import { isBlocked } from '../src/client/blocked';
+import { MIN_L, MAX_L, type InputEvent } from '../src/sim/sim';
+const bd = (s: { tick: number }, seat: number): InputEvent => ({ tick: s.tick, seat, kind: 'Bd' });
+describe('blocked detection from real sim snapshots', () => {
+  const press = (L: number, mode: 'rope' | 'bar', ticks: number) => {
+    const s = createSim({ seed: 7, level: 'standard' });
+    s.links[0].mode = mode; s.links[0].L = L;
+    const frames: boolean[] = [];
+    stepSim(s, [bd(s, 0)]);
+    frames.push(isBlocked(snapshot(s), 0));
+    for (let i = 1; i < ticks; i++) { stepSim(s, []); frames.push(isBlocked(snapshot(s), 0)); }
+    return { s, frames };
+  };
+  it('rope at MIN_L (cannot shorten) is blocked even though the sim sets no strain', () => {
+    const { s, frames } = press(MIN_L, 'rope', 30);
+    expect(snapshot(s).links[0].strain).toBe(false);
+    expect(s.links[0].L).toBe(MIN_L);
+    expect(frames.every(Boolean)).toBe(true);
+  });
+  it('bar at MAX_L (cannot push) is blocked', () => {
+    const { s, frames } = press(MAX_L, 'bar', 30);
+    expect(snapshot(s).links[0].strain).toBe(false);
+    expect(frames.every(Boolean)).toBe(true);
+  });
+  it('a link with room to move is not blocked, nor is a rope at MAX_L / bar at MIN_L', () => {
+    expect(press(MIN_L + 100, 'rope', 3).frames.some(Boolean)).toBe(false);
+    expect(press(MAX_L, 'rope', 3).frames.some(Boolean)).toBe(false);
+    expect(press(MIN_L, 'bar', 3).frames.some(Boolean)).toBe(false);
+  });
+  it('idle at a limit (no input) and other seats are not blocked', () => {
+    const s = createSim({ seed: 7, level: 'standard' });
+    s.links[0].L = MIN_L; stepSim(s, []);
+    expect(isBlocked(snapshot(s), 0)).toBe(false);
+    stepSim(s, [bd(s, 0)]);
+    expect(isBlocked(snapshot(s), 1)).toBe(false);
+  });
+  it('throttles to one sound per interval while the limit is held', () => {
+    const { frames } = press(MIN_L, 'rope', 60); // 1 s at 60 Hz
+    const g = new BlockedGate(350);
+    const plays = frames.filter((b, i) => g.hit(b, i * (1000 / 60))).length;
+    expect(plays).toBe(3); // t=0, ~350, ~700
+  });
+});
