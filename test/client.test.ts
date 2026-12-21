@@ -211,3 +211,31 @@ describe('confetti', () => {
     const c = createCelebration(() => null); expect(c.won(2)).toBe(true); expect(() => c.end()).not.toThrow();
   });
 });
+
+import { warnPulse } from '../src/client/render';
+import { BlockedGate } from '../src/client/blocked';
+describe('orange warning pulse', () => {
+  const base = { ...snapshot(createSim({ seed: 1, level: 'standard' })), tick: 10, status: 'playing' as const };
+  it('pulses smoothly only in the 30s..10s window', () => {
+    const vals = [0, 300, 625, 900].map((t) => warnPulse({ ...base, clockMs: 20_000 }, t, false));
+    for (const v of vals) { expect(v).toBeGreaterThanOrEqual(0); expect(v).toBeLessThanOrEqual(1); }
+    expect(Math.max(...vals) - Math.min(...vals)).toBeGreaterThan(0.5);
+    expect(warnPulse({ ...base, clockMs: 31_000 }, 625, false)).toBe(0);
+    expect(warnPulse({ ...base, clockMs: 10_000 }, 625, false)).toBe(0);
+    expect(warnPulse({ ...base, clockMs: 20_000, status: 'timeout' }, 625, false)).toBe(0);
+    expect(warnPulse(null, 625, false)).toBe(0);
+  });
+  it('is off under reduced motion', () => { expect(warnPulse({ ...base, clockMs: 20_000 }, 625, true)).toBe(0); });
+});
+describe('blocked sound gate', () => {
+  it('fires on the first blocked attempt, throttles while held, re-arms after release', () => {
+    const g = new BlockedGate(350);
+    expect(g.hit(false, 0)).toBe(false);
+    expect(g.hit(true, 100)).toBe(true);
+    for (let t = 116; t < 450; t += 16) expect(g.hit(true, t)).toBe(false);
+    expect(g.hit(true, 460)).toBe(true);
+    expect(g.hit(false, 470)).toBe(false);
+    expect(g.hit(true, 500)).toBe(false); // new press inside the interval is still throttled
+    expect(g.hit(true, 900)).toBe(true);
+  });
+});
