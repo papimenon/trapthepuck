@@ -1,7 +1,7 @@
 import type { Snapshot, Level } from '../sim';
 import { CORNERS } from '../sim';
 import { runTimeoutSequence } from './timeout';
-import { NAME_REQUIRED, SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
+import { NAME_MAX, NAME_REQUIRED, cleanText, SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
 import { exportApi, lobbyPage, parseBoot, replayPage } from './urls';
@@ -61,7 +61,7 @@ let storedName = '';
 try { storedName = sessionStorage.getItem('ttp-name') || ''; } catch { /* storage blocked */ }
 nameEl.value = boot.name ?? storedName;
 const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; $('code-err').textContent = m; };
-const myName = (): string => { const n = nameEl.value.trim(); try { sessionStorage.setItem('ttp-name', n); } catch { /* ignore */ } return n; };
+const myName = (): string => { const n = cleanText(nameEl.value, NAME_MAX); try { sessionStorage.setItem('ttp-name', n); } catch { /* ignore */ } return n; };
 /** The trimmed name, or null (with an inline error and focus on the field) when it is empty: every host/play/join/watch needs one. */
 function requireName(): string | null {
   const n = myName();
@@ -74,10 +74,13 @@ function requireName(): string | null {
 nameEl.addEventListener('input', () => { if (nameEl.value.trim()) { nameEl.setAttribute('aria-invalid', 'false'); if ($('lobby-err').textContent === NAME_REQUIRED) lobbyErr(''); } });
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
+const storedSeatToken = (c: string): string | undefined => { const st = store(); return tabChecked && st ? loadToken(st, c) : undefined; };
 let quickPending = false; // quick-match socket opened but not yet joined (joinArgs is unset or stale until then)
 function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, hostToken?: string): void {
   if (!tabChecked) { void tabReady.then(() => connectAndJoin(c, kind, hostToken)); return; } // never join before ownership is (re)validated
-  const name = requireName(); if (!name) return;
+  // A player resuming a stored seat keeps its seat's name: the name is only needed for a new identity (matches the server exemption).
+  const resuming = kind !== 'spectator' && !hostToken && !!storedSeatToken(c.toUpperCase());
+  const name = resuming ? (myName() || undefined) : (requireName() ?? undefined); if (!resuming && !name) return;
   hosting = !!hostToken;
   code = c.toUpperCase();
   joined = false;
@@ -482,6 +485,7 @@ window.addEventListener('pageshow', (e) => {
 });
 void validateTab(claimTab()).then(() => { if (!boot.code) return;
   // A shared link without a name: keep the start screen, prefill the code, and ask for the name (Join/Watch then opens the code screen).
-  if (!myName()) { $<HTMLInputElement>('code').value = boot.code; codeMode = wantSpectator ? 'watch' : 'join'; requireName(); return; }
+  const resumable = !wantSpectator && !!storedSeatToken(boot.code.toUpperCase());
+  if (!myName() && !resumable) { $<HTMLInputElement>('code').value = boot.code; codeMode = wantSpectator ? 'watch' : 'join'; requireName(); return; }
   connectAndJoin(boot.code);
 });
