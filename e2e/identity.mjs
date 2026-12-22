@@ -11,7 +11,7 @@ const fail = async (e) => { console.error(e); await browser.close(); srv.kill();
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(U)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 100)); }
   const ctx = await browser.newContext(); // shared storage across all tabs
-  const hostPage = await ctx.newPage(); await hostPage.goto(U); await hostPage.click('#host'); await hostPage.waitForSelector('#overlay .code');
+  const hostPage = await ctx.newPage(); await hostPage.goto(U); await hostPage.fill('#name', 'hoster'); await hostPage.click('#host'); await hostPage.waitForSelector('#overlay .code');
   const code = (await hostPage.textContent('#overlay .code')).trim();
   const tabs = [];
   for (const n of ['claude1', 'claude2', 'claude3']) {

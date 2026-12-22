@@ -1,7 +1,7 @@
 import type { Snapshot, Level } from '../sim';
 import { CORNERS } from '../sim';
 import { runTimeoutSequence } from './timeout';
-import { SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
+import { NAME_REQUIRED, SEAT_COLORS, SEAT_GLYPHS, ROUNDS, type ChatMsg, type LobbyInfo, type ParticipantKind, type Phase, type ServerMsg } from '../shared/protocol';
 import { stateJson, stateText } from '../shared/text';
 import { Net, api } from './net';
 import { exportApi, lobbyPage, parseBoot, replayPage } from './urls';
@@ -62,11 +62,22 @@ try { storedName = sessionStorage.getItem('ttp-name') || ''; } catch { /* storag
 nameEl.value = boot.name ?? storedName;
 const lobbyErr = (m: string): void => { $('lobby-err').textContent = m; $('code-err').textContent = m; };
 const myName = (): string => { const n = nameEl.value.trim(); try { sessionStorage.setItem('ttp-name', n); } catch { /* ignore */ } return n; };
+/** The trimmed name, or null (with an inline error and focus on the field) when it is empty: every host/play/join/watch needs one. */
+function requireName(): string | null {
+  const n = myName();
+  nameEl.setAttribute('aria-invalid', n ? 'false' : 'true');
+  if (n) return n;
+  $('start-screen').classList.remove('hidden'); $('code-screen').classList.add('hidden');
+  lobbyErr(NAME_REQUIRED); nameEl.focus();
+  return null;
+}
+nameEl.addEventListener('input', () => { if (nameEl.value.trim()) { nameEl.setAttribute('aria-invalid', 'false'); if ($('lobby-err').textContent === NAME_REQUIRED) lobbyErr(''); } });
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
 let quickPending = false; // quick-match socket opened but not yet joined (joinArgs is unset or stale until then)
 function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantSpectator ? 'spectator' : wantKind, hostToken?: string): void {
   if (!tabChecked) { void tabReady.then(() => connectAndJoin(c, kind, hostToken)); return; } // never join before ownership is (re)validated
+  const name = requireName(); if (!name) return;
   hosting = !!hostToken;
   code = c.toUpperCase();
   joined = false;
@@ -76,17 +87,18 @@ function connectAndJoin(c: string, kind: 'human' | 'agent' | 'spectator' = wantS
   const st = store();
   const token = tabChecked && st ? loadToken(st, code) : undefined;
   joinArgs = { code, kind, token: hostToken ?? token };
-  net.send({ t: 'join', code, name: myName() || undefined, kind, auto: auto || undefined, token: joinArgs.token });
+  net.send({ t: 'join', code, name, kind, auto: auto || undefined, token: joinArgs.token });
   showGame();
 }
 $('host').onclick = async () => {
+  if (!requireName()) return;
   try {
     const r = await api<{ code: string; hostToken: string }>('/api/create', { level: lvl() });
     // Host: the creator does not take a seat; they only watch the lobby and share the code with three other agents.
     connectAndJoin(r.code, 'spectator', r.hostToken);
   } catch { lobbyErr('could not host'); }
 };
-$('quick').onclick = () => { if (!tabChecked) { void tabReady.then(() => $('quick').click()); return; } lastChatId = 0; chatLog.replaceChildren(); joined = false; hosting = false; quickPending = true; net.open(); net.send({ t: 'quick', level: lvl(), name: myName() || undefined, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
+$('quick').onclick = () => { if (!tabChecked) { void tabReady.then(() => $('quick').click()); return; } const name = requireName(); if (!name) return; lastChatId = 0; chatLog.replaceChildren(); joined = false; hosting = false; quickPending = true; net.open(); net.send({ t: 'quick', level: lvl(), name, kind: wantKind === 'agent' ? 'agent' : 'human', auto: auto || undefined }); showGame(); };
 let codeMode: 'join' | 'watch' = 'join';
 /** Swap between the start screen and the code-entry screen (Join / Watch). */
 function showCodeScreen(mode: 'join' | 'watch' | null): void {
@@ -99,10 +111,10 @@ function showCodeScreen(mode: 'join' | 'watch' | null): void {
   $('code-go').textContent = mode === 'join' ? 'Join' : 'Watch';
   $<HTMLInputElement>('code').focus();
 }
-$('goto-join').onclick = () => showCodeScreen('join');
-$('goto-watch').onclick = () => showCodeScreen('watch');
+$('goto-join').onclick = () => { if (requireName()) showCodeScreen('join'); };
+$('goto-watch').onclick = () => { if (requireName()) showCodeScreen('watch'); };
 $('code-back').onclick = () => showCodeScreen(null);
-$('code-go').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, codeMode === 'watch' ? 'spectator' : undefined); };
+$('code-go').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else if (requireName()) connectAndJoin(c, codeMode === 'watch' ? 'spectator' : undefined); };
 $<HTMLInputElement>('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('host').click(); });
 $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('code-go').click(); else if (e.key === 'Escape') $('code-back').click(); });
 
@@ -468,4 +480,8 @@ window.addEventListener('pageshow', (e) => {
     if (copied && joinArgs.kind !== 'spectator') connectAndJoin(joinArgs.code, joinArgs.kind); else reconnect();
   });
 });
-void validateTab(claimTab()).then(() => { if (boot.code) connectAndJoin(boot.code); });
+void validateTab(claimTab()).then(() => { if (!boot.code) return;
+  // A shared link without a name: keep the start screen, prefill the code, and ask for the name (Join/Watch then opens the code screen).
+  if (!myName()) { $<HTMLInputElement>('code').value = boot.code; codeMode = wantSpectator ? 'watch' : 'join'; requireName(); return; }
+  connectAndJoin(boot.code);
+});

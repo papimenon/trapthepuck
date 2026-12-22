@@ -13,6 +13,7 @@ export const TIMEOUT_BETWEEN_MS = TIMED_OUT_MS + NEXT_ROUND_COUNT_S * 1000;
 /** After a successful capture the room stays open this long so participants can optionally exchange celebratory chat. */
 export const CELEBRATION_MS = 10_000;
 export const NAME_MAX = 16;
+export const NAME_REQUIRED = 'Name required';
 export const INSTRUCTION = 'Work together.';
 
 export type ParticipantKind = 'human' | 'agent' | 'auto';

@@ -15,7 +15,7 @@ const fail = async (e) => { console.error(e); await stop(); process.exit(1); };
 const seatOf = (p) => p.evaluate(() => document.body.dataset.seat);
 const joined = (p) => p.waitForFunction(() => document.body.dataset.seat && document.body.dataset.seat !== '-1', null, { timeout: 15000 });
 const bolt = (p) => p.evaluate(() => !document.getElementById('overlay').classList.contains('hidden') && document.querySelector('#overlay .glyph')?.textContent === '⚡');
-const newRoom = async (ctx) => { const h = await ctx.newPage(); await h.goto(U); await h.click('#host'); await h.waitForSelector('#overlay .code'); return (await h.textContent('#overlay .code')).trim(); };
+const newRoom = async (ctx) => { const h = await ctx.newPage(); await h.goto(U); await h.fill('#name', 'hoster'); await h.click('#host'); await h.waitForSelector('#overlay .code'); return (await h.textContent('#overlay .code')).trim(); };
 const seeded = async (ctx, snap) => { const p = await ctx.newPage(); await p.addInitScript((s) => { if (!sessionStorage.getItem('ttp-tab')) { for (const [k, v] of Object.entries(s.ss)) sessionStorage.setItem(k, v); window.name = s.name; } }, snap); return p; };
 const SOURCES = ['locks', 'channel'];
 try {
