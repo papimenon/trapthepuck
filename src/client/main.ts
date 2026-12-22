@@ -71,7 +71,7 @@ function requireName(): string | null {
   lobbyErr(NAME_REQUIRED); nameEl.focus();
   return null;
 }
-nameEl.addEventListener('input', () => { if (nameEl.value.trim()) { nameEl.setAttribute('aria-invalid', 'false'); if ($('lobby-err').textContent === NAME_REQUIRED) lobbyErr(''); } });
+nameEl.addEventListener('input', () => { if (cleanText(nameEl.value, NAME_MAX)) { nameEl.setAttribute('aria-invalid', 'false'); if ($('lobby-err').textContent === NAME_REQUIRED) lobbyErr(''); } });
 const lvl = (): Level => $<HTMLSelectElement>('level').value as Level;
 
 const storedSeatToken = (c: string): string | undefined => { const st = store(); return tabChecked && st ? loadToken(st, c) : undefined; };
@@ -114,10 +114,11 @@ function showCodeScreen(mode: 'join' | 'watch' | null): void {
   $('code-go').textContent = mode === 'join' ? 'Join' : 'Watch';
   $<HTMLInputElement>('code').focus();
 }
-$('goto-join').onclick = () => { if (requireName()) showCodeScreen('join'); };
+// Join may open without a name: a stored seat token for the typed code resumes nameless, which is only known after the code is entered (connectAndJoin enforces it).
+$('goto-join').onclick = () => showCodeScreen('join');
 $('goto-watch').onclick = () => { if (requireName()) showCodeScreen('watch'); };
 $('code-back').onclick = () => showCodeScreen(null);
-$('code-go').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else if (requireName()) connectAndJoin(c, codeMode === 'watch' ? 'spectator' : undefined); };
+$('code-go').onclick = () => { const c = $<HTMLInputElement>('code').value.trim(); if (c.length < 4) lobbyErr('code?'); else connectAndJoin(c, codeMode === 'watch' ? 'spectator' : undefined); };
 $<HTMLInputElement>('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('host').click(); });
 $<HTMLInputElement>('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('code-go').click(); else if (e.key === 'Escape') $('code-back').click(); });
 
@@ -287,7 +288,9 @@ net.onmsg = (m: ServerMsg): void => {
       phase = 'over'; lastMatch = { id: m.id, won: m.result.won, round: m.result.round, timeMs: m.result.timeMs };
       setTimeout(renderEnd, 900); snd.stopLoops(); break;
     case 'err':
-      if (!joined && joinArgs?.token && m.msg === 'Seat token expired' && !joinArgs.kind.startsWith('s')) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined }; net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined }); break; }
+      if (!joined && joinArgs?.token && m.msg === 'Seat token expired' && !joinArgs.kind.startsWith('s')) { const st = store(); if (st) clearToken(st, joinArgs.code); joinArgs = { ...joinArgs, token: undefined };
+        if (!myName()) { $<HTMLInputElement>('code').value = joinArgs.code; codeMode = 'join'; restoreLobby(NAME_REQUIRED); requireName(); break; } // expired seat and no name: ask for one, keep the code
+        net.send({ t: 'join', code: joinArgs.code, name: myName() || undefined, kind: joinArgs.kind, auto: auto || undefined }); break; }
       if (!joined) restoreLobby(m.msg); else if ($('lobby').classList.contains('hidden')) addChat({ id: -1, tick: 0, round: 0, seat: -1, name: '', kind: 'human', text: m.msg, system: true }); else lobbyErr(m.msg); break;
     case 'closed':
       closedByServer = true; terminal = true; rc.dispose(); cancelDisconnect(); cancelTimeout(); snd.stopLoops();
@@ -485,7 +488,8 @@ window.addEventListener('pageshow', (e) => {
 });
 void validateTab(claimTab()).then(() => { if (!boot.code) return;
   // A shared link without a name: keep the start screen, prefill the code, and ask for the name (Join/Watch then opens the code screen).
+  $<HTMLInputElement>('code').value = boot.code; // keep the invite code prefilled even if the resume falls through to the name prompt
   const resumable = !wantSpectator && !!storedSeatToken(boot.code.toUpperCase());
-  if (!myName() && !resumable) { $<HTMLInputElement>('code').value = boot.code; codeMode = wantSpectator ? 'watch' : 'join'; requireName(); return; }
+  if (!myName() && !resumable) { codeMode = wantSpectator ? 'watch' : 'join'; requireName(); return; }
   connectAndJoin(boot.code);
 });
