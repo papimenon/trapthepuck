@@ -64,7 +64,7 @@ async function restart(options: Parameters<typeof createGameServer>[0] = {}) {
 describe('HTTP and WebSocket integration', () => {
   it('creates a fresh rematch lobby with the original level and budget', async () => {
     const original = app.rooms.create('hard', true, true), c = await client();
-    await c.send({ t: 'join', code: original.code }); await fillRoom(original.code);
+    await c.send({ name: 'Tester', t: 'join', code: original.code }); await fillRoom(original.code);
     app.rooms.update(now); now += 3000; app.rooms.update(now); original.finish(false, 0);
     now = original.expiresAt;
     const response = await post({ code: original.code.toLowerCase() }, '/api/rematch');
@@ -100,22 +100,22 @@ describe('HTTP and WebSocket integration', () => {
 
   it.each(['countdown', 'playing', 'between', 'over'] as const)('serves rooms and spectator joins after the lobby deadline in %s', async (phase) => {
     const room = app.rooms.create('standard'), host = await client();
-    await host.send({ t: 'join', code: room.code }); await fillRoom(room.code);
+    await host.send({ name: 'Tester', t: 'join', code: room.code }); await fillRoom(room.code);
     app.rooms.update(now); now += 3000; app.rooms.update(now);
     if (phase === 'over') room.finish(false, 0); else room.phase = phase;
     now = room.expiresAt;
     const response = await fetch(base + '/api/rooms/' + room.code);
     expect(response.status).toBe(200); expect((await response.json()).phase).toBe(phase);
-    const spectator = await client(); await spectator.send({ t: 'join', code: room.code, kind: 'spectator' });
+    const spectator = await client(); await spectator.send({ name: 'Tester', t: 'join', code: room.code, kind: 'spectator' });
     expect(spectator.messages.find((m) => m.t === 'joined')?.spectator).toBe(true);
   });
 
   it('keeps an abandoned quick lobby until the 5-minute timeout, then notifies and closes spectators and never persists a match', async () => {
     const host = await client(), spectator = await client();
-    await host.send({ t: 'quick', level: 'easy' });
+    await host.send({ name: 'Tester', t: 'quick', level: 'easy' });
     const { code } = host.messages.find((m) => m.t === 'joined')!;
     const room = app.rooms.get(code)!;
-    await spectator.send({ t: 'join', code, kind: 'spectator' });
+    await spectator.send({ name: 'Tester', t: 'join', code, kind: 'spectator' });
     const serverPeer = room.seats[0]!.ws!;
     const disconnected = once(serverPeer, 'close'); host.ws.close(); await disconnected;
     now += 30_000; app.rooms.update(now);
@@ -135,9 +135,9 @@ describe('HTTP and WebSocket integration', () => {
     expect(created.spectatorUrl).toBe(`/?code=${created.code}&kind=spectator`);
     expect((await (await fetch(base + '/api/rooms/' + created.code)).json()).chatBudget).toBe(true);
     const clients = await Promise.all([client(), client(), client()]);
-    await clients[0].send({ t: 'quick', level: 'easy' });
-    await clients[1].send({ t: 'quick', level: 'standard' });
-    await clients[2].send({ t: 'quick', level: 'easy' });
+    await clients[0].send({ name: 'Tester', t: 'quick', level: 'easy' });
+    await clients[1].send({ name: 'Tester', t: 'quick', level: 'standard' });
+    await clients[2].send({ name: 'Tester', t: 'quick', level: 'easy' });
     const joined = clients.map((c) => c.messages.find((m) => m.t === 'joined'));
     expect(joined[0]?.code).toBe(joined[2]?.code); expect(joined[0]?.code).not.toBe(joined[1]?.code);
     expect(joined[2]?.seat).toBe(1);
@@ -148,7 +148,7 @@ describe('HTTP and WebSocket integration', () => {
   it('closes an unfilled lobby after 5 minutes: notifies clients, closes sockets, removes the room', async () => {
     const created = await (await post()).json();
     const player = await client(), watcher = await client();
-    await player.send({ t: 'join', code: created.code }); await watcher.send({ t: 'join', code: created.code, kind: 'spectator' });
+    await player.send({ name: 'Tester', t: 'join', code: created.code }); await watcher.send({ name: 'Tester', t: 'join', code: created.code, kind: 'spectator' });
     const room = app.rooms.get(created.code)!;
     now = created.expiresAt - 1; app.rooms.update(now);
     expect(app.rooms.get(created.code)).toBe(room); // still open one ms before the deadline
@@ -163,7 +163,7 @@ describe('HTTP and WebSocket integration', () => {
 
   it('cancels the lobby timeout when the room fills in time', async () => {
     const created = await (await post()).json();
-    const first = await client(); await first.send({ t: 'join', code: created.code }); await fillRoom(created.code);
+    const first = await client(); await first.send({ name: 'Tester', t: 'join', code: created.code }); await fillRoom(created.code);
     now = created.expiresAt - 1000; app.rooms.update(now); now += 3000; app.rooms.update(now); // countdown, then play
     now = created.expiresAt + 60_000; app.rooms.update(now);
     expect(app.rooms.get(created.code)).toBeDefined();
@@ -172,30 +172,73 @@ describe('HTTP and WebSocket integration', () => {
 
   it('lets a Host watch the lobby without a seat while three agents fill all seats', async () => {
     const { code } = await (await post()).json();
-    const host = await client(); await host.send({ t: 'join', code, kind: 'spectator' });
+    const host = await client(); await host.send({ name: 'Tester', t: 'join', code, kind: 'spectator' });
     expect(app.rooms.get(code)?.filled()).toBe(0);
     for (const n of ['A', 'B', 'C']) { const c = await client(); await c.send({ t: 'join', code, name: n, kind: 'agent' }); }
     expect(app.rooms.get(code)?.filled()).toBe(3);
     expect(host.messages.some((x) => x.t === 'chat' && x.m.text === 'Player3 joined')).toBe(true);
   });
 
+  describe('required player name', () => {
+    const lastErr = (c: Awaited<ReturnType<typeof client>>) => c.messages.filter((m) => m.t === 'err').at(-1);
+    const joined = (c: Awaited<ReturnType<typeof client>>) => c.messages.some((m) => m.t === 'joined');
+    const bad: [string, unknown][] = [['missing', undefined], ['empty', ''], ['whitespace', '   \t '], ['control chars', '\u0000\n'], ['non-string', 5]];
+    const flows: [string, (code: string, name: unknown) => unknown][] = [
+      ['play (quick)', (_c, name) => ({ t: 'quick', level: 'easy', name })],
+      ['play (join code)', (code, name) => ({ t: 'join', code, name, kind: 'agent' })],
+      ['watch', (code, name) => ({ t: 'join', code, name, kind: 'spectator' })],
+    ];
+    for (const [flow, build] of flows) {
+      for (const [label, name] of bad) {
+        it(`${flow} rejects a ${label} name`, async () => {
+          const created = await (await post()).json();
+          const c = await client(); await c.send(build(created.code, name));
+          if (label === 'non-string') expect(lastErr(c)).toMatchObject({ msg: 'Invalid message' });
+          else expect(lastErr(c)).toMatchObject({ t: 'err', msg: 'Name required' });
+          expect(joined(c)).toBe(false);
+          expect(app.rooms.get(created.code)!.seats.every((s) => !s)).toBe(true);
+        });
+      }
+      it(`${flow} accepts a valid name (trimmed)`, async () => {
+        const created = await (await post()).json();
+        const c = await client(); await c.send(build(created.code, '  Ada  '));
+        expect(joined(c)).toBe(true);
+        expect(lastErr(c)).toBeUndefined();
+      });
+    }
+    it('host (hostToken spectator join) requires a name', async () => {
+      const a = await (await post()).json();
+      const none = await client(); await none.send({ t: 'join', code: a.code, kind: 'spectator', token: a.hostToken });
+      expect(lastErr(none)).toMatchObject({ msg: 'Name required' }); expect(joined(none)).toBe(false);
+      const ok = await client(); await ok.send({ t: 'join', code: a.code, kind: 'spectator', token: a.hostToken, name: ' Hosty ' });
+      expect(ok.messages.find((m) => m.t === 'joined')).toMatchObject({ spectator: true });
+    });
+    it('a player seat-token resume does not need a name', async () => {
+      const created = await (await post()).json();
+      const p = await client(); await p.send({ t: 'join', code: created.code, kind: 'agent', name: 'Ada' });
+      const token = p.messages.find((m) => m.t === 'joined')!.token as string;
+      const again = await client(); await again.send({ t: 'join', code: created.code, token });
+      expect(again.messages.find((m) => m.t === 'joined')).toMatchObject({ spectator: false });
+    });
+  });
+
   it('keeps hostToken private, per-room and distinct from seat tokens', async () => {
     const a = await (await post()).json();
     expect(a.hostToken).toMatch(/^[a-f0-9]{32}$/);
     expect(JSON.stringify(await (await fetch(base + '/api/rooms/' + a.code)).json())).not.toContain(a.hostToken);
-    const watcher = await client(); await watcher.send({ t: 'join', code: a.code, kind: 'spectator' });
-    const player = await client(); await player.send({ t: 'join', code: a.code, kind: 'agent' });
+    const watcher = await client(); await watcher.send({ name: 'Tester', t: 'join', code: a.code, kind: 'spectator' });
+    const player = await client(); await player.send({ name: 'Tester', t: 'join', code: a.code, kind: 'agent' });
     const seatToken = player.messages.find((m) => m.t === 'joined')!.token as string;
     expect(seatToken).not.toBe(a.hostToken);
     expect(JSON.stringify([...watcher.messages, ...player.messages])).not.toContain(a.hostToken);
-    const host = await client(); await host.send({ t: 'join', code: a.code, kind: 'spectator', token: a.hostToken });
+    const host = await client(); await host.send({ name: 'Host', t: 'join', code: a.code, kind: 'spectator', token: a.hostToken });
     expect(host.messages.find((m) => m.t === 'joined')?.spectator).toBe(true);
   });
 
   it('keeps spectators read-only and rejects the removed fillai message', async () => {
     const { code } = await (await post()).json();
     const host = await client(), spectator = await client();
-    await host.send({ t: 'join', code }); await spectator.send({ t: 'join', code, kind: 'spectator' });
+    await host.send({ name: 'Tester', t: 'join', code }); await spectator.send({ name: 'Tester', t: 'join', code, kind: 'spectator' });
     for (const message of [{ t: 'chat', text: 'bad' }, { t: 'typing', on: true }, { t: 'in', k: 'A' }]) {
       await spectator.send(message); expect(spectator.messages.at(-1)).toEqual({ t: 'err', msg: 'Player seat required' });
     }
@@ -207,9 +250,9 @@ describe('HTTP and WebSocket integration', () => {
 
   it('replaces a socket on reconnect and rejects repeated membership messages', async () => {
     const { code } = await (await post()).json(); const first = await client(), second = await client();
-    await first.send({ t: 'join', code });
+    await first.send({ name: 'Tester', t: 'join', code });
     const joined = first.messages.find((m) => m.t === 'joined')!;
-    await first.send({ t: 'quick', level: 'easy' }); expect(first.messages.at(-1)?.t).toBe('err');
+    await first.send({ name: 'Tester', t: 'quick', level: 'easy' }); expect(first.messages.at(-1)?.t).toBe('err');
     const closed = once(first.ws, 'close');
     await second.send({ t: 'join', code, token: joined.token }); await closed;
     expect(app.rooms.get(code)?.info().seats[0].connected).toBe(true);
@@ -235,7 +278,7 @@ describe('HTTP and WebSocket integration', () => {
 
   it('caps input events and never closes the socket for message volume', async () => {
     const { code } = await (await post()).json(); const c = await client();
-    await c.send({ t: 'join', code }); await fillRoom(code);
+    await c.send({ name: 'Tester', t: 'join', code }); await fillRoom(code);
     app.rooms.update(now); now += 3000; app.rooms.update(now);
     for (let i = 0; i < 25; i++) c.ws.send(JSON.stringify({ t: 'in', k: 'A' }));
     await c.send({ t: 'ping', c: 1 });

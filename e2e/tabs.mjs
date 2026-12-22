@@ -15,7 +15,7 @@ const kicked = (p) => p.evaluate(() => !document.getElementById('overlay').class
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(U)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 100)); }
   const ctx = await browser.newContext();
-  const hostPage = await ctx.newPage(); await hostPage.goto(U); await hostPage.click('#host'); await hostPage.waitForSelector('#overlay .code');
+  const hostPage = await ctx.newPage(); await hostPage.goto(U); await hostPage.fill('#name', 'hoster'); await hostPage.click('#host'); await hostPage.waitForSelector('#overlay .code');
   const code = (await hostPage.textContent('#overlay .code')).trim();
 
   // --- original tab joins

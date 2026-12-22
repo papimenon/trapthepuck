@@ -12,6 +12,7 @@ import { Room, closeCause, send } from './room';
 import { Rooms } from './rooms';
 import { MatchStore, MATCH_ID } from './store';
 import { clientMessage, isLevel, isObject, RateLimit } from './validation';
+import { NAME_MAX, NAME_REQUIRED, cleanText } from '../shared/protocol';
 
 const BODY_LIMIT = 8192;
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
@@ -218,6 +219,9 @@ export async function createGameServer(options: ServerOptions = {}) {
       if (message.t === 'ping') { send(ws, { t: 'pong', c: message.c }); return; }
       if (message.t === 'join' || message.t === 'quick') {
         if (room) { send(ws, { t: 'err', msg: 'Already joined' }); return; }
+        // A name is required for every new identity (host, play, join, watch). Only a player's seat-token resume is exempt: the seat already has its name.
+        const resume = message.t === 'join' && message.kind !== 'spectator' && !!message.token;
+        if (!resume && !cleanText(message.name, NAME_MAX)) { send(ws, { t: 'err', msg: NAME_REQUIRED }); return; }
         let target: Room | undefined;
         try { target = message.t === 'quick' ? rooms.quick(message.level) : rooms.get(message.code); }
         catch { send(ws, { t: 'err', msg: 'Room capacity reached' }); return; }
