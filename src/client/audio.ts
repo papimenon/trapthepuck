@@ -28,6 +28,8 @@ export const isMuted = (): boolean => muted;
 export const sClick = (): void => blip(660, 0.05, 'square', 0.25);
 export const sTick = (): void => blip(1200, 0.025, 'square', 0.12);
 export const sCreak = (): void => blip(140, 0.28, 'sawtooth', 0.18, -50);
+/** Dull double thunk: the rope has no slack left / the bar cannot push. */
+export const sBlocked = (): void => { blip(150, 0.07, 'square', 0.2, -40); setTimeout(() => blip(110, 0.09, 'square', 0.2, -30), 55); };
 export const sSnap = (): void => { blip(880, 0.4, 'triangle', 0.35, 880); blip(220, 0.5, 'sine', 0.3, -100); };
 export const sJump = (): void => blip(300, 0.35, 'sine', 0.15, 500);
 /** Short, soft knock when the hard-level puck hits a wall. */

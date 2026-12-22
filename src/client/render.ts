@@ -25,6 +25,17 @@ export function borderColor(s: Snapshot | null, now: number): string {
   return '#2A3140';
 }
 
+/** Gentle 0..1 pulse for the orange 30s warning (1.25s period); 0 in any other state or when motion is reduced. */
+export const WARN_PULSE_MS = 1250;
+export function warnPulse(s: Snapshot | null, now: number, reducedMotion = prefersReducedMotion()): number {
+  if (reducedMotion || !s || s.status !== 'playing' || s.tick <= 0) return 0;
+  if (s.clockMs > WARN_MS || s.clockMs <= URGENT_MS) return 0;
+  return 0.5 - 0.5 * Math.cos((now / WARN_PULSE_MS) * Math.PI * 2);
+}
+function prefersReducedMotion(): boolean {
+  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 const lerp = (a: number, b: number, f: number): number => a + (b - a) * f;
 
 /** Interpolate two snapshots; discrete fields come from whichever side is nearer. */
@@ -80,9 +91,12 @@ export function drawArena(ctx: CanvasRenderingContext2D, W: number, H: number, v
   // triangle
   const bc = borderColor(s, now);
   ctx.strokeStyle = bc; ctx.lineWidth = bc === '#2A3140' ? 1.5 : 3; ctx.lineJoin = 'round';
+  const wp = warnPulse(s, now);
+  if (wp > 0) { ctx.lineWidth = 3 + 1.5 * wp; ctx.shadowColor = bc; ctx.shadowBlur = 14 * wp; }
   ctx.beginPath();
   ctx.moveTo(CORNERS[0].x, CORNERS[0].y); ctx.lineTo(CORNERS[1].x, CORNERS[1].y); ctx.lineTo(CORNERS[2].x, CORNERS[2].y); ctx.closePath();
   ctx.stroke();
+  ctx.shadowBlur = 0;
   void TRI_H;
 
   const t = now / 1000;
